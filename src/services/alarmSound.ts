@@ -8,35 +8,30 @@ const TONE_FILES: Record<AlarmToneKey, any> = {
 
 let currentSound: any = null;
 
+let _audioAPI: any | null | undefined = undefined;
+
 /**
  * Lazily load the expo-av Audio API at call time.
  *
- * expo-av's ExponentAV.js calls requireNativeModule('ExponentAV') at the
- * MODULE TOP LEVEL. In Expo Go (SDK 53+) this native module is absent, so
- * the mere act of importing expo-av crashes the app.
- *
- * Strategy: First check if the ExponentAV native module is available using
- * requireOptionalNativeModule (which returns null instead of throwing).
- * Only if it exists do we load expo-av via a computed require. The try-catch
- * handles any remaining edge cases.
+ * In Expo Go (SDK 53+) the ExponentAV native module is absent, so importing
+ * expo-av at the top level crashes the app. We guard with a try-catch around
+ * the static require — Metro can analyze it, and if the native module is
+ * missing at runtime the catch returns null gracefully.
  */
 function getAudioAPI(): any | null {
+  if (_audioAPI !== undefined) return _audioAPI;
   try {
-    // Check if native module is available (does NOT throw).
+    // Static require so Metro can resolve it.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const core = require('expo-modules-core');
-    const nativeMod = core.requireOptionalNativeModule('ExponentAV');
-    if (!nativeMod) return null; // Not available (Expo Go)
-
-    // Safe to require expo-av — the native module is present.
-    // Computed name prevents Metro from eagerly bundling expo-av.
-    const moduleName = ['expo', 'av'].join('-');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require(moduleName);
-    const Audio = mod?.Audio;
-    if (Audio?.Sound) return Audio;
+    const { Audio } = require('expo-av');
+    if (Audio?.Sound) {
+      _audioAPI = Audio;
+      return Audio;
+    }
+    _audioAPI = null;
     return null;
   } catch {
+    _audioAPI = null;
     return null;
   }
 }
