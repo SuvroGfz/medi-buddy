@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, StyleSheet } from 'react-native';
@@ -26,6 +26,7 @@ Notifications.setNotificationHandler({
 function RootLayoutInner() {
   const [appReady, setAppReady] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const hasHandledInitialLayout = useRef(false);
   const { colors, statusBarStyle } = useTheme();
 
   useEffect(() => {
@@ -45,7 +46,8 @@ function RootLayoutInner() {
   }, []);
 
   const onLayoutReady = useCallback(async () => {
-    if (appReady) {
+    if (appReady && !hasHandledInitialLayout.current) {
+      hasHandledInitialLayout.current = true;
       await SplashScreen.hideAsync();
 
       // Navigate to onboarding if this is the first launch
