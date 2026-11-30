@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import { useFocusEffect, router } from 'expo-router';
 import { typography, spacing, borderRadius, touchTarget, useTheme, ThemeColors } from '../../src/theme';
 import { useMedicationStore } from '../../src/stores/useMedicationStore';
 import { useScheduleStore } from '../../src/stores/useScheduleStore';
+import { useProfileStore } from '../../src/stores/useProfileStore';
 import { MedicationCard, EmptyState } from '../../src/components';
 import { Medication } from '../../src/types';
 
@@ -19,6 +20,7 @@ export default function MedicationsScreen() {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
+  const { activeProfile, loadProfiles } = useProfileStore();
   const { medications, loading, loadMedications, editMedication, removeMedication, searchMedications } =
     useMedicationStore();
   const { getSchedulesForMedication } = useScheduleStore();
@@ -27,9 +29,14 @@ export default function MedicationsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      loadMedications();
-    }, [loadMedications])
+      loadProfiles();
+      loadMedications(activeProfile?.id);
+    }, [loadProfiles, loadMedications, activeProfile?.id])
   );
+
+  useEffect(() => {
+    loadMedications(activeProfile?.id);
+  }, [activeProfile?.id, loadMedications]);
 
   // Load schedule counts after medications load
   useFocusEffect(
@@ -48,7 +55,7 @@ export default function MedicationsScreen() {
 
   const handleSearch = (query: string) => {
     setSearch(query);
-    searchMedications(query);
+    searchMedications(query, activeProfile?.id);
   };
 
   const handleDelete = (medication: Medication) => {

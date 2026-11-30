@@ -21,7 +21,16 @@ let _audioAPI: any | null | undefined = undefined;
 function getAudioAPI(): any | null {
   if (_audioAPI !== undefined) return _audioAPI;
   try {
-    // Static require so Metro can resolve it.
+    // Check native module existence BEFORE requiring expo-av, because expo-av
+    // calls requireNativeModule('ExponentAV') at module evaluation time.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { requireOptionalNativeModule } = require('expo-modules-core');
+    if (!requireOptionalNativeModule('ExponentAV')) {
+      _audioAPI = null;
+      return null;
+    }
+
+    // Static require so Metro can resolve it; only executed when ExponentAV exists.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Audio } = require('expo-av');
     if (Audio?.Sound) {

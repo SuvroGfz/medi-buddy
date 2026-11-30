@@ -85,10 +85,15 @@ export async function deleteSchedule(id: string): Promise<void> {
 }
 
 /** Get all active schedules with joined medication + preset details, grouped by time */
-export async function getTodaySchedules(): Promise<ScheduleWithDetails[]> {
+export async function getTodaySchedules(profileId?: string): Promise<ScheduleWithDetails[]> {
   const db = await getDatabase();
-  const rows = await db.getAllAsync<any>(`
-    SELECT
+  const params: any[] = [];
+  const profileFilter = profileId ? ' AND m.profile_id = ?' : '';
+  if (profileId) {
+    params.push(profileId);
+  }
+  const rows = await db.getAllAsync<any>(
+    `SELECT
       ms.*,
       m.name as med_name, m.dosage as med_dosage, m.notes as med_notes,
       m.is_active as med_is_active, m.created_at as med_created_at, m.updated_at as med_updated_at,
@@ -97,9 +102,10 @@ export async function getTodaySchedules(): Promise<ScheduleWithDetails[]> {
     FROM medication_schedules ms
     JOIN medications m ON ms.medication_id = m.id
     LEFT JOIN time_presets tp ON ms.time_preset_id = tp.id
-    WHERE ms.is_active = 1 AND m.is_active = 1
-    ORDER BY COALESCE(tp.time, ms.custom_time) ASC, m.name ASC
-  `);
+    WHERE ms.is_active = 1 AND m.is_active = 1${profileFilter}
+    ORDER BY COALESCE(tp.time, ms.custom_time) ASC, m.name ASC`,
+    ...params
+  );
 
   return rows.map((row: any): ScheduleWithDetails => ({
     schedule: mapRowToSchedule(row),

@@ -8,32 +8,16 @@ import {
   FlatList,
 } from 'react-native';
 import { useFocusEffect, router } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { typography, spacing, borderRadius, useTheme, ThemeColors } from '../theme';
-import { getAllProfiles, Profile } from '../db/profiles';
-
-const ACTIVE_PROFILE_KEY = '@medibuddy_active_profile_id';
+import { Profile } from '../db/profiles';
+import { useProfileStore } from '../stores/useProfileStore';
 
 export function ProfileSwitcher() {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
+  const { profiles, activeProfile, loadProfiles, selectProfile } = useProfileStore();
   const [visible, setVisible] = useState(false);
-
-  const loadProfiles = useCallback(async () => {
-    const all = await getAllProfiles();
-    setProfiles(all);
-
-    const savedId = await AsyncStorage.getItem(ACTIVE_PROFILE_KEY);
-    const active =
-      all.find((p) => p.id === savedId) ??
-      all.find((p) => p.isDefault) ??
-      all[0] ??
-      null;
-    setActiveProfile(active);
-  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -42,8 +26,7 @@ export function ProfileSwitcher() {
   );
 
   const handleSelect = async (profile: Profile) => {
-    await AsyncStorage.setItem(ACTIVE_PROFILE_KEY, profile.id);
-    setActiveProfile(profile);
+    await selectProfile(profile);
     setVisible(false);
   };
 
@@ -100,6 +83,17 @@ export function ProfileSwitcher() {
                   {item.id === activeProfile.id && (
                     <Text style={styles.check}>✓</Text>
                   )}
+                  <TouchableOpacity
+                    style={styles.editButton}
+                    onPress={() => {
+                      setVisible(false);
+                      router.push(`/profile/${item.id}`);
+                    }}
+                    testID={`edit-profile-${item.id}`}
+                    accessibilityLabel={`Edit ${item.name}`}
+                  >
+                    <Text style={styles.editButtonText}>✏️</Text>
+                  </TouchableOpacity>
                 </TouchableOpacity>
               )}
             />
@@ -193,6 +187,15 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: 18,
       color: colors.primary,
       fontWeight: '700',
+      marginRight: spacing.sm,
+    },
+    editButton: {
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: borderRadius.sm,
+    },
+    editButtonText: {
+      fontSize: 16,
     },
     addButton: {
       borderTopWidth: 1,

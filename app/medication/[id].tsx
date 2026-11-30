@@ -38,6 +38,7 @@ export default function MedicationDetailScreen() {
   const [notes, setNotes] = useState('');
   const [schedules, setSchedules] = useState<MedicationSchedule[]>([]);
   const [saving, setSaving] = useState(false);
+  const [addingSchedule, setAddingSchedule] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
 
   // Schedule picker state
@@ -109,7 +110,12 @@ export default function MedicationDetailScreen() {
 
   const handleAddSchedule = async () => {
     if (!id) return;
+    if (!useCustomTime && !selectedPresetId) {
+      Alert.alert('Select Time', 'Please select a preset or set a custom time.');
+      return;
+    }
 
+    setAddingSchedule(true);
     try {
       if (useCustomTime) {
         const timeStr = format(customTime, 'HH:mm');
@@ -124,9 +130,6 @@ export default function MedicationDetailScreen() {
           timePresetId: selectedPresetId,
           daysOfWeek: selectedDays,
         });
-      } else {
-        Alert.alert('Select Time', 'Please select a preset or set a custom time.');
-        return;
       }
 
       setShowSchedulePicker(false);
@@ -136,6 +139,8 @@ export default function MedicationDetailScreen() {
       await loadSchedules();
     } catch (e) {
       Alert.alert('Error', 'Failed to add schedule.');
+    } finally {
+      setAddingSchedule(false);
     }
   };
 
@@ -320,6 +325,7 @@ export default function MedicationDetailScreen() {
         onRequestClose={() => setShowSchedulePicker(false)}
       >
         <View style={styles.modalContainer}>
+          <LoadingOverlay visible={addingSchedule} message="Adding schedule..." />
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>Add Schedule</Text>
             <TouchableOpacity onPress={() => setShowSchedulePicker(false)}>
@@ -389,7 +395,8 @@ export default function MedicationDetailScreen() {
               <Button
                 title="Add Schedule"
                 onPress={handleAddSchedule}
-                disabled={!selectedPresetId && !useCustomTime}
+                loading={addingSchedule}
+                disabled={(!selectedPresetId && !useCustomTime) || addingSchedule}
               />
               <Button
                 title="Cancel"

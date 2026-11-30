@@ -7,11 +7,11 @@ interface MedicationState {
   loading: boolean;
   error: string | null;
 
-  loadMedications: () => Promise<void>;
-  addMedication: (data: Pick<Medication, 'name'> & Partial<Pick<Medication, 'dosage' | 'notes'>>) => Promise<Medication>;
+  loadMedications: (profileId?: string) => Promise<void>;
+  addMedication: (data: Pick<Medication, 'name'> & Partial<Pick<Medication, 'dosage' | 'notes'>> & { profileId?: string }) => Promise<Medication>;
   editMedication: (id: string, data: Partial<Pick<Medication, 'name' | 'dosage' | 'notes' | 'isActive'>>) => Promise<void>;
   removeMedication: (id: string) => Promise<void>;
-  searchMedications: (query: string) => Promise<void>;
+  searchMedications: (query: string, profileId?: string) => Promise<void>;
 }
 
 export const useMedicationStore = create<MedicationState>((set, get) => ({
@@ -19,10 +19,10 @@ export const useMedicationStore = create<MedicationState>((set, get) => ({
   loading: false,
   error: null,
 
-  loadMedications: async () => {
+  loadMedications: async (profileId?: string) => {
     set({ loading: true, error: null });
     try {
-      const medications = await db.getAllMedications();
+      const medications = await db.getAllMedications(false, profileId);
       set({ medications, loading: false });
     } catch (e: any) {
       set({ error: e.message, loading: false });
@@ -75,12 +75,12 @@ export const useMedicationStore = create<MedicationState>((set, get) => ({
     }
   },
 
-  searchMedications: async (query) => {
+  searchMedications: async (query, profileId?: string) => {
     set({ loading: true });
     try {
       const medications = query
-        ? await db.searchMedications(query)
-        : await db.getAllMedications();
+        ? await db.searchMedications(query, profileId)
+        : await db.getAllMedications(false, profileId);
       set({ medications, loading: false });
     } catch (e: any) {
       set({ error: e.message, loading: false });

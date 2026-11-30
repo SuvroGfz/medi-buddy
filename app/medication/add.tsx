@@ -12,6 +12,7 @@ import {
 import { router } from 'expo-router';
 import { typography, spacing, borderRadius, useTheme, ThemeColors } from '../../src/theme';
 import { useMedicationStore } from '../../src/stores/useMedicationStore';
+import { useProfileStore } from '../../src/stores/useProfileStore';
 import { Button, LoadingOverlay, MedicationAutocomplete } from '../../src/components';
 import { MedicationEntry } from '../../src/db/medicationLookup';
 
@@ -20,6 +21,7 @@ export default function AddMedicationScreen() {
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
   const { addMedication } = useMedicationStore();
+  const { activeProfile } = useProfileStore();
   const [name, setName] = useState('');
   const [dosage, setDosage] = useState('');
   const [notes, setNotes] = useState('');
@@ -47,6 +49,7 @@ export default function AddMedicationScreen() {
         name: name.trim(),
         dosage: dosage.trim() || undefined,
         notes: notes.trim() || undefined,
+        profileId: activeProfile?.id,
       });
       // Navigate to the medication detail to set up schedules
       router.replace(`/medication/${medication.id}`);
@@ -63,7 +66,10 @@ export default function AddMedicationScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <LoadingOverlay visible={saving} message="Saving medication..." />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.field}>
           <Text style={styles.label}>Medication Name *</Text>
           <MedicationAutocomplete

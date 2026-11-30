@@ -4,7 +4,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  FlatList,
+  ScrollView,
   StyleSheet,
 } from 'react-native';
 import { colors, typography, spacing, borderRadius } from '../theme';
@@ -94,16 +94,19 @@ export function MedicationAutocomplete({
       />
       {showSuggestions && suggestions.length > 0 && (
         <View style={styles.suggestionsContainer}>
-          <FlatList
-            data={suggestions}
-            renderItem={renderSuggestion}
-            keyExtractor={(item) =>
-              `${item.brandName}-${item.strength}-${item.manufacturer}`
-            }
+          <ScrollView
             keyboardShouldPersistTaps="handled"
             style={styles.suggestionsList}
             nestedScrollEnabled
-          />
+          >
+            {suggestions.map((item) => (
+              <React.Fragment
+                key={`${item.brandName}-${item.strength}-${item.manufacturer}`}
+              >
+                {renderSuggestion({ item })}
+              </React.Fragment>
+            ))}
+          </ScrollView>
           <TouchableOpacity
             style={styles.customOption}
             onPress={() => setShowSuggestions(false)}

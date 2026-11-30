@@ -21,6 +21,7 @@ import {
 import { countMedicationsForPreset } from '../../src/db/presets';
 import { previewTone } from '../../src/services/alarmSound';
 import { generatePDFReport, printReport } from '../../src/services/reportGenerator';
+import { useProfileStore } from '../../src/stores/useProfileStore';
 import { getDeviceTimezone, hasTimezoneChanged } from '../../src/services/timezone';
 import { getUserProfile } from '../../src/services/userProfile';
 import * as Sharing from 'expo-sharing';
@@ -33,6 +34,7 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: string }[] = [
 
 export default function SettingsScreen() {
   const { colors, mode, setMode } = useTheme();
+  const { activeProfile } = useProfileStore();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
   const { presets, loading, loadPresets, removePreset } = usePresetStore();
@@ -87,7 +89,7 @@ export default function SettingsScreen() {
       const startDate = new Date(Date.now() - reportDays * 24 * 60 * 60 * 1000)
         .toISOString()
         .split('T')[0];
-      const uri = await generatePDFReport(startDate, endDate);
+      const uri = await generatePDFReport(startDate, endDate, activeProfile?.id);
       const canShare = await Sharing.isAvailableAsync();
       if (canShare) {
         try {
@@ -98,7 +100,7 @@ export default function SettingsScreen() {
         } catch {
           // Expo Go's scoped file permissions block SharingModule from reading
           // expo-print's cacheDir; fall back to the native Print / Save as PDF dialog.
-          await printReport(startDate, endDate);
+          await printReport(startDate, endDate, activeProfile?.id);
         }
       } else {
         Alert.alert('Success', `Report saved to:\n${uri}`);

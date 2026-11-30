@@ -1,5 +1,6 @@
 import * as Print from 'expo-print';
 import { MedicationAdherence, getAdherenceReport, getOverallAdherence } from '../db/reports';
+import { getProfile } from '../db/profiles';
 import { getUserProfile } from './userProfile';
 
 /** Generate HTML string for the adherence report */
@@ -107,14 +108,15 @@ export async function buildReportHTML(
   endDate: string,
   profileId?: string
 ): Promise<string> {
-  const [medications, overallAdherence, profile] = await Promise.all([
+  const [medications, overallAdherence, selectedProfile, fallbackProfile] = await Promise.all([
     getAdherenceReport(startDate, endDate, profileId),
     getOverallAdherence(startDate, endDate, profileId),
+    profileId ? getProfile(profileId) : Promise.resolve(null),
     getUserProfile(),
   ]);
 
-  const patientName = profile?.name ?? 'Unknown';
-  const patientAge = profile?.age ?? 0;
+  const patientName = selectedProfile?.name ?? fallbackProfile?.name ?? 'Unknown';
+  const patientAge = selectedProfile?.age ?? fallbackProfile?.age ?? 0;
 
   return generateReportHTML(
     patientName,

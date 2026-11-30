@@ -11,6 +11,7 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { typography, spacing, borderRadius, useTheme, ThemeColors } from '../../src/theme';
 import { getProfile, updateProfile, deleteProfile } from '../../src/db/profiles';
+import { useProfileStore } from '../../src/stores/useProfileStore';
 import { Button } from '../../src/components';
 import type { Profile } from '../../src/db/profiles';
 
@@ -61,6 +62,7 @@ export default function EditProfileScreen() {
         age: parsedAge,
         avatarEmoji: selectedEmoji,
       });
+      await useProfileStore.getState().loadProfiles();
       router.back();
     } catch (e: any) {
       Alert.alert('Error', e.message);
@@ -87,6 +89,7 @@ export default function EditProfileScreen() {
           onPress: async () => {
             try {
               await deleteProfile(id);
+              await useProfileStore.getState().loadProfiles();
               router.back();
             } catch (e: any) {
               Alert.alert('Error', e.message);

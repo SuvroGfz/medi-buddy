@@ -119,6 +119,24 @@ export async function cancelNotification(notificationId: string): Promise<void> 
   }
 }
 
+/**
+ * Cancel all pending notifications (scheduled + snoozed) for a given scheduleId
+ * and clear its stored notification_id.
+ */
+export async function cancelPendingForSchedule(scheduleId: string): Promise<void> {
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    for (const item of scheduled) {
+      if (item.content?.data?.scheduleId === scheduleId) {
+        await cancelNotification(item.identifier);
+      }
+    }
+    await updateScheduleNotificationId(scheduleId, null);
+  } catch (error) {
+    console.warn('Failed to cancel pending notifications for schedule:', error);
+  }
+}
+
 /** Cancel all notifications for a medication's schedules */
 export async function cancelAllForMedication(
   schedules: MedicationSchedule[]

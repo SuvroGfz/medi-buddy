@@ -1,6 +1,6 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
-import { Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { typography, useTheme } from '../../src/theme';
 import { ProfileSwitcher } from '../../src/components';
 
@@ -15,14 +15,23 @@ export default function TabLayout() {
         tabBarStyle: {
           backgroundColor: colors.card,
           borderTopColor: colors.divider,
-          height: 64,
-          paddingBottom: 8,
+          height: 66,
+          paddingBottom: 6,
           paddingTop: 8,
         },
-        tabBarLabelStyle: {
-          ...typography.caption,
-          fontWeight: '600',
-        },
+        tabBarLabel: ({ focused, color, children }) => (
+          <View style={styles.labelWrap}>
+            <Text style={[styles.labelText, { color, fontWeight: focused ? '700' : '500' }]}>
+              {children}
+            </Text>
+            <View
+              style={[
+                styles.underline,
+                { backgroundColor: focused ? colors.primary : 'transparent' },
+              ]}
+            />
+          </View>
+        ),
         headerStyle: {
           backgroundColor: colors.primaryDark,
         },
@@ -72,5 +81,17 @@ export default function TabLayout() {
 const styles = StyleSheet.create({
   tabIcon: {
     fontSize: 22,
+  },
+  labelWrap: {
+    alignItems: 'center',
+  },
+  labelText: {
+    ...typography.caption,
+  },
+  underline: {
+    marginTop: 3,
+    height: 2.5,
+    width: 24,
+    borderRadius: 2,
   },
 });

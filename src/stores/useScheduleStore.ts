@@ -9,7 +9,7 @@ interface ScheduleState {
   loading: boolean;
   error: string | null;
 
-  loadTodaySchedules: () => Promise<void>;
+  loadTodaySchedules: (profileId?: string) => Promise<void>;
   loadIntakeLogs: () => Promise<void>;
   addSchedule: (data: {
     medicationId: string;
@@ -34,10 +34,10 @@ export const useScheduleStore = create<ScheduleState>((set) => ({
   loading: false,
   error: null,
 
-  loadTodaySchedules: async () => {
+  loadTodaySchedules: async (profileId?: string) => {
     set({ loading: true, error: null });
     try {
-      const todaySchedules = await db.getTodaySchedules();
+      const todaySchedules = await db.getTodaySchedules(profileId);
       const timeGroups = db.groupSchedulesByTime(todaySchedules);
       set({ todaySchedules, timeGroups, loading: false });
     } catch (e: any) {
@@ -118,7 +118,6 @@ export const useScheduleStore = create<ScheduleState>((set) => ({
     try {
       await db.logIntake(data);
 
-      // If snoozed, schedule a snooze notification
       if (data.action === 'snoozed') {
         const { getMedicationById } = await import('../db/medications');
         const { scheduleSnooze } = await import('../services/notifications');
@@ -126,6 +125,10 @@ export const useScheduleStore = create<ScheduleState>((set) => ({
         if (medication) {
           await scheduleSnooze(medication, data.scheduleId, data.scheduledTime);
         }
+      } else if (data.action === 'taken' || data.action === 'skipped') {
+        // Remove any pending/snoozed alarm for this schedule so it won't still go off
+        const { cancelPendingForSchedule } = await import('../services/notifications');
+        await cancelPendingForSchedule(data.scheduleId);
       }
 
       const intakeLogs = await db.getTodayIntakeLogs();
