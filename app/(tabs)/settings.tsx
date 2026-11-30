@@ -20,7 +20,7 @@ import {
 } from '../../src/services/notifications';
 import { countMedicationsForPreset } from '../../src/db/presets';
 import { previewTone } from '../../src/services/alarmSound';
-import { generatePDFReport } from '../../src/services/reportGenerator';
+import { generatePDFReport, printReport } from '../../src/services/reportGenerator';
 import { getDeviceTimezone, hasTimezoneChanged } from '../../src/services/timezone';
 import { getUserProfile } from '../../src/services/userProfile';
 import * as Sharing from 'expo-sharing';
@@ -90,10 +90,16 @@ export default function SettingsScreen() {
       const uri = await generatePDFReport(startDate, endDate);
       const canShare = await Sharing.isAvailableAsync();
       if (canShare) {
-        await Sharing.shareAsync(uri, {
-          mimeType: 'application/pdf',
-          dialogTitle: 'Share Adherence Report',
-        });
+        try {
+          await Sharing.shareAsync(uri, {
+            mimeType: 'application/pdf',
+            dialogTitle: 'Share Adherence Report',
+          });
+        } catch {
+          // Expo Go's scoped file permissions block SharingModule from reading
+          // expo-print's cacheDir; fall back to the native Print / Save as PDF dialog.
+          await printReport(startDate, endDate);
+        }
       } else {
         Alert.alert('Success', `Report saved to:\n${uri}`);
       }

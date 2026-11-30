@@ -101,8 +101,8 @@ export function generateReportHTML(
 </html>`;
 }
 
-/** Generate PDF file and return its URI (for sharing) */
-export async function generatePDFReport(
+/** Fetch adherence data and build the HTML report string */
+export async function buildReportHTML(
   startDate: string,
   endDate: string,
   profileId?: string
@@ -116,7 +116,7 @@ export async function generatePDFReport(
   const patientName = profile?.name ?? 'Unknown';
   const patientAge = profile?.age ?? 0;
 
-  const html = generateReportHTML(
+  return generateReportHTML(
     patientName,
     patientAge,
     startDate,
@@ -124,7 +124,25 @@ export async function generatePDFReport(
     medications,
     overallAdherence
   );
+}
 
+/** Generate PDF file and return its URI (for sharing) */
+export async function generatePDFReport(
+  startDate: string,
+  endDate: string,
+  profileId?: string
+): Promise<string> {
+  const html = await buildReportHTML(startDate, endDate, profileId);
   const { uri } = await Print.printToFileAsync({ html });
   return uri;
+}
+
+/** Open the native print / Save as PDF dialog (fallback when file sharing is restricted) */
+export async function printReport(
+  startDate: string,
+  endDate: string,
+  profileId?: string
+): Promise<void> {
+  const html = await buildReportHTML(startDate, endDate, profileId);
+  await Print.printAsync({ html });
 }
