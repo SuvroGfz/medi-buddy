@@ -52,10 +52,28 @@ export function todayAt(time24: string): Date {
 }
 
 /** Get a Date object for the next occurrence of HH:mm (today or tomorrow) */
-export function nextOccurrence(time24: string): Date {
+export function nextOccurrence(
+  time24: string,
+  options?: { startTomorrow?: boolean }
+): Date {
   const target = todayAt(time24);
-  if (target <= new Date()) {
+  if (options?.startTomorrow || target <= new Date()) {
     target.setDate(target.getDate() + 1);
+  }
+  return target;
+}
+
+/** Get a Date object for the next occurrence of HH:mm on a specific ISO weekday (1=Mon..7=Sun) */
+export function nextOccurrenceForWeekday(
+  time24: string,
+  isoWeekday: number,
+  startTomorrow = false
+): Date {
+  const target = nextOccurrence(time24, { startTomorrow });
+  const currentIso = target.getDay() === 0 ? 7 : target.getDay();
+  const daysAhead = (isoWeekday - currentIso + 7) % 7;
+  if (daysAhead > 0) {
+    target.setDate(target.getDate() + daysAhead);
   }
   return target;
 }

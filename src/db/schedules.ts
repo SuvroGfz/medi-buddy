@@ -95,7 +95,7 @@ export async function getTodaySchedules(profileId?: string): Promise<ScheduleWit
   const rows = await db.getAllAsync<any>(
     `SELECT
       ms.*,
-      m.name as med_name, m.dosage as med_dosage, m.notes as med_notes,
+      m.name as med_name, m.dosage as med_dosage, m.notes as med_notes, m.profile_id as med_profile_id,
       m.is_active as med_is_active, m.created_at as med_created_at, m.updated_at as med_updated_at,
       tp.name as preset_name, tp.time as preset_time, tp.icon as preset_icon,
       tp.sort_order as preset_sort_order, tp.created_at as preset_created_at, tp.updated_at as preset_updated_at
@@ -114,6 +114,7 @@ export async function getTodaySchedules(profileId?: string): Promise<ScheduleWit
       name: row.med_name,
       dosage: row.med_dosage,
       notes: row.med_notes,
+      profileId: row.med_profile_id ?? null,
       isActive: row.med_is_active === 1,
       createdAt: row.med_created_at,
       updatedAt: row.med_updated_at,

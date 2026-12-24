@@ -1,11 +1,13 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
 import { View, Text, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { typography, useTheme } from '../../src/theme';
 import { ProfileSwitcher } from '../../src/components';
 
 export default function TabLayout() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
 
   return (
     <Tabs
@@ -15,8 +17,8 @@ export default function TabLayout() {
         tabBarStyle: {
           backgroundColor: colors.card,
           borderTopColor: colors.divider,
-          height: 66,
-          paddingBottom: 6,
+          height: 60 + insets.bottom,
+          paddingBottom: Math.max(insets.bottom, 6),
           paddingTop: 8,
         },
         tabBarLabel: ({ focused, color, children }) => (

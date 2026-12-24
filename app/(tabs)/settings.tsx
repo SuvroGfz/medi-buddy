@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,8 @@ import {
   Alert,
   TouchableOpacity,
   ActivityIndicator,
+  Platform,
+  AppState,
 } from 'react-native';
 import { useFocusEffect, router } from 'expo-router';
 import { typography, spacing, borderRadius, touchTarget, useTheme, ThemeColors, ThemeMode } from '../../src/theme';
@@ -17,6 +19,13 @@ import { NotificationSettings, DEFAULT_NOTIFICATION_SETTINGS, ALARM_TONES, Alarm
 import {
   getNotificationSettings,
   saveNotificationSettings,
+  getAlarmReliabilityStatus,
+  openBatteryOptimizationSettings,
+  openExactAlarmSettings,
+  openPowerManagerSettings,
+  openFullScreenIntentSettings,
+  scheduleTestAlarm,
+  AlarmReliabilityStatus,
 } from '../../src/services/notifications';
 import { countMedicationsForPreset } from '../../src/db/presets';
 import { previewTone } from '../../src/services/alarmSound';
@@ -46,12 +55,26 @@ export default function SettingsScreen() {
   const [generatingReport, setGeneratingReport] = useState(false);
   const [currentTimezone, setCurrentTimezone] = useState('');
   const [timezoneChanged, setTimezoneChanged] = useState(false);
+  const [reliability, setReliability] = useState<AlarmReliabilityStatus | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        getAlarmReliabilityStatus().then(setReliability);
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       loadPresets();
       loadSettings();
       loadTimezoneInfo();
+      if (Platform.OS === 'android') {
+        getAlarmReliabilityStatus().then(setReliability);
+      }
     }, [loadPresets])
   );
 
@@ -362,7 +385,113 @@ export default function SettingsScreen() {
             )
           )}
         </View>
+
+        <TouchableOpacity
+          style={styles.settingRow}
+          onPress={async () => {
+            try {
+              await scheduleTestAlarm(5);
+              Alert.alert(
+                'Test Alarm Scheduled',
+                'Lock your screen now — the alarm should ring in 5 seconds.'
+              );
+            } catch (e: any) {
+              Alert.alert('Test Alarm Failed', e?.message ?? 'Unknown error');
+            }
+          }}
+          accessibilityRole="button"
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={styles.settingLabel}>🔔 Test Alarm (5 seconds)</Text>
+            <Text style={styles.settingHint}>
+              Tap, then lock your screen to verify sound &amp; wake-up
+            </Text>
+          </View>
+          <Text style={styles.reliabilityAction}>Run →</Text>
+        </TouchableOpacity>
       </View>
+
+      {/* Android Alarm Reliability */}
+      {Platform.OS === 'android' && reliability?.isNotifeeActive && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Alarm Reliability</Text>
+          <Text style={styles.sectionSubtitle}>
+            Allow MediBuddy to wake your screen and ring reliably even when the phone is locked or idle
+          </Text>
+
+          <TouchableOpacity
+            style={styles.settingRow}
+            onPress={openBatteryOptimizationSettings}
+            accessibilityRole="button"
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingLabel}>Battery Optimization</Text>
+              <Text style={styles.settingHint}>
+                {reliability.batteryOptimizationEnabled
+                  ? 'Optimized (OS may delay/kill alarms) — tap to set Unrestricted'
+                  : 'Unrestricted — protected from OS sleep'}
+              </Text>
+            </View>
+            <Text style={styles.reliabilityBadge}>
+              {reliability.batteryOptimizationEnabled ? '⚠️ Fix' : '✓ OK'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.settingRow}
+            onPress={openExactAlarmSettings}
+            accessibilityRole="button"
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingLabel}>Exact Alarms</Text>
+              <Text style={styles.settingHint}>
+                {reliability.exactAlarmAllowed
+                  ? 'Allowed — alarms fire at the exact minute'
+                  : 'Denied — tap to enable Alarms & Reminders'}
+              </Text>
+            </View>
+            <Text style={styles.reliabilityBadge}>
+              {reliability.exactAlarmAllowed ? '✓ OK' : '⚠️ Fix'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.settingRow}
+            onPress={openFullScreenIntentSettings}
+            accessibilityRole="button"
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingLabel}>Full-Screen Lock-Screen Alarm</Text>
+              <Text style={styles.settingHint}>
+                {reliability.fullScreenIntentAllowed
+                  ? 'Allowed — alarms wake your lock screen full-screen'
+                  : 'Denied — tap to allow full-screen alarms on lock screen'}
+              </Text>
+            </View>
+            <Text style={styles.reliabilityBadge}>
+              {reliability.fullScreenIntentAllowed ? '✓ OK' : '⚠️ Fix'}
+            </Text>
+          </TouchableOpacity>
+
+          {reliability.hasPowerManagerActivity && (
+            <TouchableOpacity
+              style={styles.settingRow}
+              onPress={openPowerManagerSettings}
+              accessibilityRole="button"
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.settingLabel}>
+                  {reliability.powerManagerManufacturer ?? 'Device'} Background Protection
+                </Text>
+                <Text style={styles.settingHint}>
+                  Enable Auto-start / disable background restriction on this device
+                </Text>
+              </View>
+              <Text style={styles.reliabilityAction}>Open →</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
 
       {/* About */}
       <View style={styles.section}>
@@ -552,5 +681,22 @@ const makeStyles = (colors: ThemeColors) =>
     toneTextActive: {
       color: colors.primary,
       fontWeight: '600',
+    },
+    reliabilityBadge: {
+      ...typography.caption,
+      fontWeight: '600',
+      color: colors.primary,
+      marginLeft: spacing.sm,
+    },
+    reliabilityAction: {
+      ...typography.caption,
+      fontWeight: '600',
+      color: colors.primary,
+      marginLeft: spacing.sm,
+    },
+    settingHint: {
+      ...typography.bodySmall,
+      color: colors.textSecondary,
+      marginTop: 2,
     },
   });

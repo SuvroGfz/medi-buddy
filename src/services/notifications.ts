@@ -1,15 +1,54 @@
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
-import { Platform, Alert } from 'react-native';
-import { MedicationSchedule, Medication, TimePreset, NotificationSettings, DEFAULT_NOTIFICATION_SETTINGS } from '../types';
-import { nextOccurrence, addMins } from '../utils/time';
-import { updateScheduleNotificationId, getSchedulesForPreset } from '../db/schedules';
-import { getPresetById } from '../db/presets';
+import * as IntentLauncher from 'expo-intent-launcher';
+import { NativeModules, Platform, Alert } from 'react-native';
+import {
+  MedicationSchedule,
+  Medication,
+  NotificationSettings,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  AlarmToneKey,
+  ALL_DAYS,
+  DAY_LABELS,
+} from '../types';
+import { nextOccurrence, nextOccurrenceForWeekday, addMins } from '../utils/time';
+import {
+  updateScheduleNotificationId,
+  getSchedulesForPreset,
+  getTodaySchedules,
+} from '../db/schedules';
+import { getTodayActionForSchedule, logIntake } from '../db/intake';
+import { getProfile } from '../db/profiles';
+import { getUserProfile } from './userProfile';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const SETTINGS_KEY = '@medibuddy:notification_settings';
+const TONE_KEYS: AlarmToneKey[] = ['gentle_chime', 'steady_pulse', 'bright_alert'];
+const SILENT_CHANNEL_ID = 'med-alarm-silent';
 
-/** Set up the notification handler and channel (call once at app start) */
+export type NotifeeLib = typeof import('@notifee/react-native');
+
+/**
+ * Lazily load @notifee/react-native only when its Android native module is
+ * present (standalone / dev builds). Returns null in Expo Go, iOS, and Jest
+ * unless mocked, so Expo Go falls back to expo-notifications cleanly.
+ */
+export function getNotifeeLib(): NotifeeLib | null {
+  if (Platform.OS !== 'android' || !NativeModules.NotifeeApiModule) {
+    return null;
+  }
+  try {
+    return require('@notifee/react-native') as NotifeeLib;
+  } catch {
+    return null;
+  }
+}
+
+function getChannelId(settings: NotificationSettings): string {
+  return settings.soundEnabled ? `med-alarm-${settings.alarmTone}` : SILENT_CHANNEL_ID;
+}
+
+/** Set up the notification handler and alarm channels (call once at app start) */
 export async function setupNotifications(): Promise<void> {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
@@ -20,29 +59,91 @@ export async function setupNotifications(): Promise<void> {
     }),
   });
 
-  if (Platform.OS === 'android') {
+  if (Platform.OS !== 'android') return;
+
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    const { default: notifee, AndroidImportance, AndroidVisibility } = notifeeLib;
     try {
-      await Notifications.setNotificationChannelAsync('med-alarm', {
-        name: 'Medicine Alarms',
-        importance: Notifications.AndroidImportance.MAX,
-        vibrationPattern: [0, 250, 250, 250],
+      for (const tone of TONE_KEYS) {
+        await notifee.createChannel({
+          id: `med-alarm-${tone}`,
+          name: `Medicine Alarms (${tone.replace('_', ' ')})`,
+          importance: AndroidImportance.HIGH,
+          sound: tone,
+          vibration: true,
+          vibrationPattern: [300, 500, 300, 500],
+          lights: true,
+          lightColor: '#14746F',
+          bypassDnd: true,
+          visibility: AndroidVisibility.PUBLIC,
+        });
+      }
+
+      await notifee.createChannel({
+        id: SILENT_CHANNEL_ID,
+        name: 'Medicine Alarms (Silent)',
+        importance: AndroidImportance.HIGH,
+        vibration: true,
+        vibrationPattern: [300, 500, 300, 500],
+        lights: true,
         lightColor: '#14746F',
-        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        bypassDnd: true,
+        visibility: AndroidVisibility.PUBLIC,
       });
     } catch (e) {
-      // Notification channels are not fully supported in Expo Go;
-      // they work in development/production builds.
-      console.warn('Notification channel setup skipped (Expo Go):', (e as Error).message);
+      console.warn('Notifee channel setup failed:', (e as Error).message);
     }
+  }
+
+  // Also register Expo notification channels (used as fallback in Expo Go)
+  try {
+    const alarmAudioAttributes = {
+      usage: Notifications.AndroidAudioUsage.ALARM,
+      contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+    };
+
+    for (const tone of TONE_KEYS) {
+      await Notifications.setNotificationChannelAsync(`med-alarm-${tone}`, {
+        name: `Medicine Alarms (${tone.replace('_', ' ')})`,
+        importance: Notifications.AndroidImportance.MAX,
+        sound: `${tone}.wav`,
+        vibrationPattern: [0, 250, 250, 250],
+        lightColor: '#14746F',
+        bypassDnd: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        audioAttributes: alarmAudioAttributes,
+      });
+    }
+
+    await Notifications.setNotificationChannelAsync(SILENT_CHANNEL_ID, {
+      name: 'Medicine Alarms (Silent)',
+      importance: Notifications.AndroidImportance.MAX,
+      sound: null,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#14746F',
+      bypassDnd: true,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
+  } catch (e) {
+    console.warn('Notification channel setup skipped (Expo Go):', (e as Error).message);
   }
 }
 
 /** Request notification permissions */
 export async function requestPermissions(): Promise<boolean> {
   if (!Device.isDevice) {
-    // Simulators may not fully support notifications
     console.warn('Notifications may not work on emulators');
     return true;
+  }
+
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    try {
+      await notifeeLib.default.requestPermission();
+    } catch (e) {
+      console.warn('Notifee requestPermission failed:', e);
+    }
   }
 
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
@@ -55,8 +156,8 @@ export async function requestPermissions(): Promise<boolean> {
 
   if (finalStatus !== 'granted') {
     Alert.alert(
-      'Permission Required',
-      'Please enable notifications to receive medicine reminders.',
+      'Notifications Disabled',
+      'MediBuddy needs notification permissions to remind you to take your medicines on time.',
       [{ text: 'OK' }]
     );
     return false;
@@ -65,53 +166,282 @@ export async function requestPermissions(): Promise<boolean> {
   return true;
 }
 
-/** Schedule a notification for a medication at a specific time */
+async function scheduleAlarmTrigger(params: {
+  id?: string;
+  title: string;
+  body: string;
+  triggerDate: Date;
+  data: Record<string, string>;
+  repeatFrequency?: 'daily' | 'weekly';
+}): Promise<string> {
+  const settings = await getNotificationSettings();
+  const channelId = getChannelId(settings);
+  const soundName = settings.soundEnabled ? settings.alarmTone : undefined;
+  const { id, title, body, triggerDate, data, repeatFrequency } = params;
+
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    const {
+      default: notifee,
+      TriggerType,
+      AlarmType,
+      RepeatFrequency,
+      AndroidCategory,
+      AndroidImportance,
+      AndroidVisibility,
+    } = notifeeLib;
+
+    const notifeeRepeat =
+      repeatFrequency === 'daily'
+        ? RepeatFrequency.DAILY
+        : repeatFrequency === 'weekly'
+          ? RepeatFrequency.WEEKLY
+          : undefined;
+
+    const notifeePayload = {
+      ...(id && { id }),
+      title,
+      body,
+      data,
+      android: {
+        channelId,
+        category: AndroidCategory.ALARM,
+        importance: AndroidImportance.HIGH,
+        ...(soundName && { sound: soundName, loopSound: true }),
+        autoCancel: false,
+        ongoing: true,
+        lightUpScreen: true,
+        pressAction: { id: 'default', launchActivity: 'default' },
+        // Passing mainComponent ensures Notifee attaches the 'notification' Bundle
+        // extra to the Intent delivered to our dedicated native AlarmActivity.
+        fullScreenAction: {
+          id: 'default',
+          launchActivity: 'com.medibuddy.app.AlarmActivity',
+          mainComponent: 'MediBuddyAlarm',
+        },
+        actions: [
+          { title: 'Take Now', pressAction: { id: 'take' } },
+          { title: `Snooze ${settings.snoozeDurationMinutes}m`, pressAction: { id: 'snooze' } },
+        ],
+        visibility: AndroidVisibility.PUBLIC,
+      },
+    };
+
+    try {
+      return await notifee.createTriggerNotification(notifeePayload, {
+        type: TriggerType.TIMESTAMP,
+        timestamp: triggerDate.getTime(),
+        ...(notifeeRepeat !== undefined && { repeatFrequency: notifeeRepeat }),
+        alarmManager: { type: AlarmType.SET_ALARM_CLOCK },
+      });
+    } catch (exactErr) {
+      console.warn('SET_ALARM_CLOCK failed, falling back to SET_AND_ALLOW_WHILE_IDLE:', exactErr);
+      try {
+        return await notifee.createTriggerNotification(notifeePayload, {
+          type: TriggerType.TIMESTAMP,
+          timestamp: triggerDate.getTime(),
+          ...(notifeeRepeat !== undefined && { repeatFrequency: notifeeRepeat }),
+          alarmManager: { type: AlarmType.SET_AND_ALLOW_WHILE_IDLE },
+        });
+      } catch (idleErr) {
+        console.warn('Notifee trigger failed, falling back to expo-notifications:', idleErr);
+      }
+    }
+  }
+
+  const expoTrigger: Notifications.NotificationTriggerInput =
+    repeatFrequency === 'daily'
+      ? {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour: triggerDate.getHours(),
+          minute: triggerDate.getMinutes(),
+          ...(Platform.OS === 'android' && { channelId }),
+        }
+      : repeatFrequency === 'weekly'
+        ? {
+            type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+            weekday: triggerDate.getDay() + 1, // Expo expects 1=Sun..7=Sat
+            hour: triggerDate.getHours(),
+            minute: triggerDate.getMinutes(),
+            ...(Platform.OS === 'android' && { channelId }),
+          }
+        : {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: triggerDate,
+            ...(Platform.OS === 'android' && { channelId }),
+          };
+
+  return Notifications.scheduleNotificationAsync({
+    content: {
+      title,
+      body,
+      data,
+      sound: settings.soundEnabled,
+      ...(Platform.OS === 'android' && { channelId }),
+    },
+    trigger: expoTrigger,
+  });
+}
+
+/** Schedule a one-off test alarm a few seconds from now for verifying lock-screen + sound */
+export async function scheduleTestAlarm(secondsFromNow = 5): Promise<string> {
+  await requestPermissions();
+  const triggerDate = new Date(Date.now() + secondsFromNow * 1000);
+  return scheduleAlarmTrigger({
+    title: '💊 MediBuddy Test Alarm',
+    body: 'If you hear this and see the alarm screen, your device is ready!',
+    triggerDate,
+    data: {
+      scheduleId: 'test-alarm',
+      medicationId: 'test-med',
+      medicationName: 'Test Medication',
+      dosage: '500mg',
+      notes: 'Take after meal with a full glass of water',
+      scheduledTime: `${String(triggerDate.getHours()).padStart(2, '0')}:${String(triggerDate.getMinutes()).padStart(2, '0')}`,
+      presetName: 'Test Alarm',
+      daysSummary: 'Every day',
+      profileName: 'Sample Patient',
+      profileEmoji: '👤',
+      profileAge: '30',
+    },
+  });
+}
+
+function formatDaysSummary(daysOfWeek?: string | null): string {
+  const raw = (daysOfWeek || ALL_DAYS)
+    .split(',')
+    .map((d) => d.trim())
+    .filter((d) => d in DAY_LABELS);
+  const unique = Array.from(new Set(raw)).sort((a, b) => Number(a) - Number(b));
+  if (unique.length === 0 || unique.length === 7) return 'Every day';
+  return unique.map((d) => DAY_LABELS[d]).join(', ');
+}
+
+interface ResolvedProfileInfo {
+  profileName: string;
+  profileEmoji: string;
+  profileAge: string;
+}
+
+async function resolveProfileInfo(
+  profileId?: string | null
+): Promise<ResolvedProfileInfo> {
+  if (profileId) {
+    try {
+      const profile = await getProfile(profileId);
+      if (profile) {
+        return {
+          profileName: profile.name,
+          profileEmoji: profile.avatarEmoji,
+          profileAge: profile.age > 0 ? String(profile.age) : '',
+        };
+      }
+    } catch {}
+  }
+
+  try {
+    const fallback = await getUserProfile();
+    if (fallback?.name) {
+      return {
+        profileName: fallback.name,
+        profileEmoji: '👤',
+        profileAge: fallback.age > 0 ? String(fallback.age) : '',
+      };
+    }
+  } catch {}
+
+  return { profileName: '', profileEmoji: '', profileAge: '' };
+}
+
+/**
+ * Schedule recurring notification(s) for a medication schedule (daily or per-weekday).
+ * @param effectiveTimeOverride Optional override time (e.g., adjusted for travel timezone).
+ * @param startTomorrow If true, skips today's occurrence and starts from tomorrow.
+ */
 export async function scheduleNotification(
   schedule: MedicationSchedule,
   medication: Medication,
-  effectiveTime: string,
-  presetName?: string
-): Promise<string | null> {
-  const hasPermission = await requestPermissions();
-  if (!hasPermission) return null;
+  presetTime: string,
+  presetName?: string,
+  effectiveTimeOverride?: string,
+  startTomorrow = false
+): Promise<string> {
+  const effectiveTime = effectiveTimeOverride ?? presetTime;
+  await cancelTriggersForScheduleOnly(schedule.id, schedule.notificationId);
 
-  // Cancel existing notification if any
-  if (schedule.notificationId) {
-    await cancelNotification(schedule.notificationId);
+  const { profileName, profileEmoji, profileAge } = await resolveProfileInfo(medication.profileId);
+  const profilePrefix = profileName
+    ? `${profileEmoji ? `${profileEmoji} ` : ''}${profileName}: `
+    : '';
+  const body = presetName
+    ? `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — ${presetName}`
+    : `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''}`;
+
+  const data = {
+    scheduleId: schedule.id,
+    medicationId: medication.id,
+    medicationName: medication.name,
+    dosage: medication.dosage ?? '',
+    notes: medication.notes ?? '',
+    scheduledTime: effectiveTime,
+    presetName: presetName ?? '',
+    daysSummary: formatDaysSummary(schedule.daysOfWeek),
+    profileId: medication.profileId ?? '',
+    profileName,
+    profileEmoji,
+    profileAge,
+  };
+  const title = `💊 ${profilePrefix}Time for your medicine!`;
+
+  const parsedDays = (schedule.daysOfWeek || '1,2,3,4,5,6,7')
+    .split(',')
+    .map((d) => Number(d.trim()))
+    .filter((d) => d >= 1 && d <= 7);
+  const uniqueDays = Array.from(new Set(parsedDays));
+
+  let primaryNotificationId = `med_${schedule.id}`;
+
+  if (uniqueDays.length === 0 || uniqueDays.length === 7) {
+    const trigger = nextOccurrence(effectiveTime, { startTomorrow });
+    primaryNotificationId = await scheduleAlarmTrigger({
+      id: `med_${schedule.id}`,
+      title,
+      body,
+      triggerDate: trigger,
+      data,
+      repeatFrequency: 'daily',
+    });
+  } else {
+    const ids: string[] = [];
+    for (const day of uniqueDays) {
+      const trigger = nextOccurrenceForWeekday(effectiveTime, day, startTomorrow);
+      const id = await scheduleAlarmTrigger({
+        id: `med_${schedule.id}_d${day}`,
+        title,
+        body,
+        triggerDate: trigger,
+        data,
+        repeatFrequency: 'weekly',
+      });
+      ids.push(id);
+    }
+    primaryNotificationId = ids[0] ?? primaryNotificationId;
   }
 
-  const trigger = nextOccurrence(effectiveTime);
-
-  const notificationId = await Notifications.scheduleNotificationAsync({
-    content: {
-      title: '💊 Time for your medicine!',
-      body: presetName
-        ? `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — ${presetName}`
-        : `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''}`,
-      data: {
-        scheduleId: schedule.id,
-        medicationId: medication.id,
-        medicationName: medication.name,
-        dosage: medication.dosage,
-        scheduledTime: effectiveTime,
-      },
-      ...(Platform.OS === 'android' && { channelId: 'med-alarm' }),
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date: trigger,
-      ...(Platform.OS === 'android' && { channelId: 'med-alarm' }),
-    },
-  });
-
-  // Save notification ID to database
-  await updateScheduleNotificationId(schedule.id, notificationId);
-
-  return notificationId;
+  await updateScheduleNotificationId(schedule.id, primaryNotificationId);
+  return primaryNotificationId;
 }
 
 /** Cancel a specific notification */
 export async function cancelNotification(notificationId: string): Promise<void> {
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    try {
+      await notifeeLib.default.cancelNotification(notificationId);
+    } catch (error) {
+      console.warn('Failed to cancel Notifee notification:', error);
+    }
+  }
   try {
     await Notifications.cancelScheduledNotificationAsync(notificationId);
   } catch (error) {
@@ -119,33 +449,140 @@ export async function cancelNotification(notificationId: string): Promise<void> 
   }
 }
 
-/**
- * Cancel all pending notifications (scheduled + snoozed) for a given scheduleId
- * and clear its stored notification_id.
- */
-export async function cancelPendingForSchedule(scheduleId: string): Promise<void> {
+/** Dismiss displayed alarm notification(s) so looping system alarm sound stops */
+export async function dismissActiveAlarmNotifications(scheduleId?: string): Promise<void> {
+  const notifeeLib = getNotifeeLib();
+  if (!notifeeLib) return;
+
   try {
-    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-    for (const item of scheduled) {
-      if (item.content?.data?.scheduleId === scheduleId) {
-        await cancelNotification(item.identifier);
+    const displayed = await notifeeLib.default.getDisplayedNotifications();
+    for (const item of displayed) {
+      if (!scheduleId || item.notification.data?.scheduleId === scheduleId) {
+        if (item.id) {
+          await notifeeLib.default.cancelDisplayedNotification(item.id);
+        }
       }
     }
+  } catch (error) {
+    console.warn('Failed to dismiss displayed alarm notifications:', error);
+  }
+}
+
+async function cancelTriggersForScheduleOnly(
+  scheduleId: string,
+  knownNotificationId?: string | null
+): Promise<void> {
+  if (knownNotificationId) {
+    await cancelNotification(knownNotificationId);
+  }
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    const triggers = await notifeeLib.default.getTriggerNotifications();
+    for (const item of triggers) {
+      if (item.notification.data?.scheduleId === scheduleId && item.notification.id) {
+        await notifeeLib.default.cancelTriggerNotification(item.notification.id);
+      }
+    }
+    await dismissActiveAlarmNotifications(scheduleId);
+  }
+
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  for (const item of scheduled) {
+    if (item.content?.data?.scheduleId === scheduleId) {
+      await cancelNotification(item.identifier);
+    }
+  }
+
+  if (Platform.OS === 'android') {
+    try {
+      NativeModules.AlarmLockScreen?.cancelNativeSnooze?.(scheduleId);
+    } catch {}
+  }
+}
+
+/**
+ * Cancel all pending notifications (scheduled + snoozed) for a given scheduleId.
+ * When `rescheduleTomorrow` is true (e.g. marked Taken/Skipped for today),
+ * re-arms the recurring alarm starting from tomorrow so future days keep firing.
+ */
+export async function cancelPendingForSchedule(
+  scheduleId: string,
+  rescheduleTomorrow = true
+): Promise<void> {
+  try {
+    await cancelTriggersForScheduleOnly(scheduleId);
     await updateScheduleNotificationId(scheduleId, null);
+
+    if (rescheduleTomorrow) {
+      const all = await getTodaySchedules();
+      const match = all.find((item) => item.schedule.id === scheduleId);
+      if (match && match.effectiveTime) {
+        await scheduleNotification(
+          match.schedule,
+          match.medication,
+          match.effectiveTime,
+          match.preset?.name,
+          undefined,
+          true
+        );
+      }
+    }
   } catch (error) {
     console.warn('Failed to cancel pending notifications for schedule:', error);
   }
 }
 
-/** Cancel all notifications for a medication's schedules */
+/** Cancel all notifications for a medication's schedules permanently */
 export async function cancelAllForMedication(
   schedules: MedicationSchedule[]
 ): Promise<void> {
   for (const s of schedules) {
-    if (s.notificationId) {
-      await cancelNotification(s.notificationId);
-      await updateScheduleNotificationId(s.id, null);
+    await cancelPendingForSchedule(s.id, false);
+  }
+}
+
+/**
+ * Ensure every active schedule across all profiles has a pending recurring
+ * alarm registered in the OS (e.g. after upgrading from one-shot alarms or reboot).
+ */
+export async function syncActiveAlarms(): Promise<void> {
+  try {
+    const activeSchedules = await getTodaySchedules();
+    if (activeSchedules.length === 0) return;
+
+    const scheduledIds = new Set<string>();
+    const notifeeLib = getNotifeeLib();
+    if (notifeeLib) {
+      const triggers = await notifeeLib.default.getTriggerNotifications();
+      for (const item of triggers) {
+        const sid = item.notification.data?.scheduleId;
+        if (typeof sid === 'string') scheduledIds.add(sid);
+      }
+    } else {
+      const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+      for (const item of scheduled) {
+        const sid = item.content?.data?.scheduleId;
+        if (typeof sid === 'string') scheduledIds.add(sid);
+      }
     }
+
+    for (const item of activeSchedules) {
+      if (scheduledIds.has(item.schedule.id) || !item.effectiveTime) continue;
+      const todayLog = await getTodayActionForSchedule(item.schedule.id);
+      const alreadyHandledToday =
+        todayLog?.action === 'taken' || todayLog?.action === 'skipped';
+
+      await scheduleNotification(
+        item.schedule,
+        item.medication,
+        item.effectiveTime,
+        item.preset?.name,
+        undefined,
+        alreadyHandledToday
+      );
+    }
+  } catch (error) {
+    console.warn('Failed to sync active alarms:', error);
   }
 }
 
@@ -158,7 +595,7 @@ export async function reschedulePresetNotifications(
   const schedules = await getSchedulesForPreset(presetId);
   const { getAllMedications } = await import('../db/medications');
   const medications = await getAllMedications();
-  const medMap = new Map(medications.map(m => [m.id, m]));
+  const medMap = new Map(medications.map((m) => [m.id, m]));
 
   for (const schedule of schedules) {
     const medication = medMap.get(schedule.medicationId);
@@ -168,39 +605,399 @@ export async function reschedulePresetNotifications(
   }
 }
 
-/** Schedule a snooze notification */
+/** Cancel only any pending/displayed snooze for a schedule, keeping recurring triggers intact */
+async function cancelSnoozeOnly(scheduleId: string): Promise<void> {
+  const snoozeId = `snooze_${scheduleId}`;
+  await cancelNotification(snoozeId);
+
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    try {
+      await notifeeLib.default.cancelTriggerNotification(snoozeId);
+    } catch {}
+    await dismissActiveAlarmNotifications(scheduleId);
+  }
+
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    for (const item of scheduled) {
+      if (
+        item.content?.data?.scheduleId === scheduleId &&
+        item.content?.data?.isSnooze === 'true'
+      ) {
+        await cancelNotification(item.identifier);
+      }
+    }
+  } catch {}
+
+  if (Platform.OS === 'android') {
+    try {
+      NativeModules.AlarmLockScreen?.cancelNativeSnooze?.(scheduleId);
+    } catch {}
+  }
+}
+
+/** Schedule a snooze notification (replaces any existing snooze for the same schedule) */
 export async function scheduleSnooze(
   medication: Medication,
   scheduleId: string,
   scheduledTime: string,
-  minutesFromNow?: number
+  minutesFromNow?: number,
+  meta?: { presetName?: string; daysSummary?: string }
 ): Promise<string> {
   const settings = await getNotificationSettings();
   const delay = minutesFromNow ?? settings.snoozeDurationMinutes;
   const trigger = addMins(new Date(), delay);
+  const { profileName, profileEmoji, profileAge } = await resolveProfileInfo(medication.profileId);
+  const profilePrefix = profileName
+    ? `${profileEmoji ? `${profileEmoji} ` : ''}${profileName}: `
+    : '';
 
-  const notificationId = await Notifications.scheduleNotificationAsync({
-    content: {
-      title: '💊 Snoozed Reminder',
-      body: `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — snoozed ${delay}min`,
-      data: {
-        scheduleId,
-        medicationId: medication.id,
-        medicationName: medication.name,
-        dosage: medication.dosage,
-        scheduledTime,
-        isSnooze: true,
-      },
-      ...(Platform.OS === 'android' && { channelId: 'med-alarm' }),
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date: trigger,
-      ...(Platform.OS === 'android' && { channelId: 'med-alarm' }),
+  await cancelSnoozeOnly(scheduleId);
+
+  return scheduleAlarmTrigger({
+    id: `snooze_${scheduleId}`,
+    title: `💊 ${profilePrefix}Snoozed Reminder`,
+    body: `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — snoozed ${delay}min`,
+    triggerDate: trigger,
+    data: {
+      scheduleId,
+      medicationId: medication.id,
+      medicationName: medication.name,
+      dosage: medication.dosage ?? '',
+      notes: medication.notes ?? '',
+      scheduledTime,
+      presetName: meta?.presetName ?? '',
+      daysSummary: meta?.daysSummary
+        ? /^[1-7,\s]+$/.test(meta.daysSummary)
+          ? formatDaysSummary(meta.daysSummary)
+          : meta.daysSummary
+        : '',
+      profileId: medication.profileId ?? '',
+      profileName,
+      profileEmoji,
+      profileAge,
+      isSnooze: 'true',
     },
   });
+}
 
-  return notificationId;
+/**
+ * Shared action handler for notification buttons (Take Now / Snooze),
+ * used by both foreground (app/_layout.tsx) and background (notifeeBackground.ts).
+ */
+export async function handleNotificationAction(
+  actionId: string | undefined,
+  data: Record<string, string | number | object> | undefined,
+  notificationId?: string
+): Promise<void> {
+  if (!actionId || !data?.scheduleId) return;
+
+  const scheduleId = String(data.scheduleId);
+  const medicationId = String(data.medicationId ?? '');
+  const medicationName = String(data.medicationName ?? 'Medication');
+  const dosage = String(data.dosage ?? '');
+  const notes = String(data.notes ?? '');
+  const scheduledTime = String(data.scheduledTime ?? '');
+  const presetName = String(data.presetName ?? '');
+  const daysSummary = String(data.daysSummary ?? '');
+  const profileId = data.profileId ? String(data.profileId) : null;
+  const isRealMed = Boolean(medicationId && medicationId !== 'test-med');
+
+  if (actionId === 'take') {
+    try {
+      if (isRealMed) {
+        await logIntake({
+          scheduleId,
+          medicationId,
+          scheduledTime,
+          action: 'taken',
+        });
+        await cancelPendingForSchedule(scheduleId, true);
+      } else {
+        await cancelSnoozeOnly(scheduleId);
+      }
+    } catch (e) {
+      console.warn('Take notification action failed:', e);
+    }
+  } else if (actionId === 'snooze' && medicationId) {
+    try {
+      const med: Medication = {
+        id: medicationId,
+        name: medicationName,
+        dosage,
+        notes,
+        profileId,
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      };
+      await scheduleSnooze(med, scheduleId, scheduledTime, undefined, {
+        presetName,
+        daysSummary,
+      });
+      if (isRealMed) {
+        await logIntake({
+          scheduleId,
+          medicationId,
+          scheduledTime,
+          action: 'snoozed',
+        });
+      }
+    } catch (e) {
+      console.warn('Snooze notification action failed:', e);
+    }
+  }
+
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib && notificationId) {
+    try {
+      await notifeeLib.default.cancelDisplayedNotification(notificationId);
+    } catch {}
+  }
+}
+
+interface PendingNativeAlarmAction {
+  action: 'taken' | 'snoozed';
+  scheduleId: string;
+  medicationId: string;
+  scheduledTime: string;
+  timestamp?: number;
+}
+
+/** Drain Take/Snooze actions queued by native AlarmActivity while JS was killed */
+export async function syncPendingAlarmActions(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    const raw: string | undefined =
+      await NativeModules.AlarmLockScreen?.consumePendingAlarmActions?.();
+    if (!raw || raw === '[]') return;
+    const actions: PendingNativeAlarmAction[] = JSON.parse(raw);
+    if (!Array.isArray(actions) || actions.length === 0) return;
+
+    for (const item of actions) {
+      if (!item?.scheduleId || !item?.medicationId) continue;
+      if (item.action === 'taken') {
+        await logIntake({
+          scheduleId: item.scheduleId,
+          medicationId: item.medicationId,
+          scheduledTime: item.scheduledTime ?? '',
+          action: 'taken',
+        });
+        await cancelPendingForSchedule(item.scheduleId, true);
+      } else if (item.action === 'snoozed') {
+        await logIntake({
+          scheduleId: item.scheduleId,
+          medicationId: item.medicationId,
+          scheduledTime: item.scheduledTime ?? '',
+          action: 'snoozed',
+        });
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to sync pending native alarm actions:', e);
+  }
+}
+
+export interface AlarmReliabilityStatus {
+  isNotifeeActive: boolean;
+  exactAlarmAllowed: boolean;
+  batteryOptimizationEnabled: boolean;
+  fullScreenIntentAllowed: boolean;
+  powerManagerManufacturer: string | null;
+  hasPowerManagerActivity: boolean;
+}
+
+/** Inspect Android exact-alarm, battery optimization, full-screen intent, and OEM power-manager status */
+export async function getAlarmReliabilityStatus(): Promise<AlarmReliabilityStatus> {
+  const notifeeLib = getNotifeeLib();
+  if (!notifeeLib) {
+    return {
+      isNotifeeActive: false,
+      exactAlarmAllowed: true,
+      batteryOptimizationEnabled: false,
+      fullScreenIntentAllowed: true,
+      powerManagerManufacturer: null,
+      hasPowerManagerActivity: false,
+    };
+  }
+
+  const { default: notifee, AndroidNotificationSetting } = notifeeLib;
+  try {
+    const [notifSettings, batteryOpt, powerInfo, fullScreenAllowed] = await Promise.all([
+      notifee.getNotificationSettings(),
+      notifee.isBatteryOptimizationEnabled(),
+      notifee.getPowerManagerInfo(),
+      NativeModules.AlarmLockScreen?.canUseFullScreenIntent
+        ? Promise.resolve(NativeModules.AlarmLockScreen.canUseFullScreenIntent())
+        : Promise.resolve(true),
+    ]);
+    return {
+      isNotifeeActive: true,
+      exactAlarmAllowed: notifSettings.android.alarm === AndroidNotificationSetting.ENABLED,
+      batteryOptimizationEnabled: batteryOpt,
+      fullScreenIntentAllowed: Boolean(fullScreenAllowed),
+      powerManagerManufacturer: powerInfo.manufacturer ?? null,
+      hasPowerManagerActivity: Boolean(powerInfo.activity),
+    };
+  } catch {
+    return {
+      isNotifeeActive: true,
+      exactAlarmAllowed: true,
+      batteryOptimizationEnabled: false,
+      fullScreenIntentAllowed: true,
+      powerManagerManufacturer: null,
+      hasPowerManagerActivity: false,
+    };
+  }
+}
+
+export async function openBatteryOptimizationSettings(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    await IntentLauncher.startActivityAsync(
+      'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+      { data: 'package:com.medibuddy.app' }
+    );
+    return;
+  } catch {}
+
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    await notifeeLib.default.openBatteryOptimizationSettings();
+    return;
+  }
+  await IntentLauncher.startActivityAsync(
+    'android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS'
+  );
+}
+
+export async function openExactAlarmSettings(): Promise<void> {
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    await notifeeLib.default.openAlarmPermissionSettings();
+  }
+}
+
+export async function openPowerManagerSettings(): Promise<void> {
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    await notifeeLib.default.openPowerManagerSettings();
+  }
+}
+
+export async function openFullScreenIntentSettings(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    if (Number(Platform.Version) >= 34) {
+      await IntentLauncher.startActivityAsync(
+        'android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT',
+        { data: 'package:com.medibuddy.app' }
+      );
+      return;
+    }
+    await IntentLauncher.startActivityAsync(
+      'android.settings.APP_NOTIFICATION_SETTINGS',
+      { extra: { 'android.provider.extra.APP_PACKAGE': 'com.medibuddy.app' } }
+    );
+  } catch {
+    const notifeeLib = getNotifeeLib();
+    if (notifeeLib) {
+      await notifeeLib.default.openNotificationSettings();
+    }
+  }
+}
+
+const ALARM_SETUP_PROMPTED_KEY = '@medibuddy:alarm_setup_prompted_v1';
+
+/**
+ * On first run on Android, proactively guide the user through any OS-level
+ * permissions that Android doesn't auto-grant (Unrestricted Battery, Exact Alarms,
+ * Full-Screen Lock-Screen Intent on Android 14+) so they don't have to hunt in Settings.
+ */
+export async function promptFirstRunAlarmSetup(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    const alreadyPrompted = await AsyncStorage.getItem(ALARM_SETUP_PROMPTED_KEY);
+    if (alreadyPrompted === 'true') return;
+
+    const status = await getAlarmReliabilityStatus();
+    if (!status.isNotifeeActive) return;
+
+    const needsBattery = status.batteryOptimizationEnabled;
+    const needsExact = !status.exactAlarmAllowed;
+    const needsFullScreenCheck = !status.fullScreenIntentAllowed;
+
+    if (!needsBattery && !needsExact && !needsFullScreenCheck) {
+      await AsyncStorage.setItem(ALARM_SETUP_PROMPTED_KEY, 'true');
+      return;
+    }
+
+    await AsyncStorage.setItem(ALARM_SETUP_PROMPTED_KEY, 'true');
+
+    Alert.alert(
+      'Keep Medicine Alarms Reliable',
+      'To ring on time and wake your lock screen, MediBuddy needs permission to run unrestricted in the background' +
+        (needsFullScreenCheck ? ' and show full-screen alarms over the lock screen.' : '.'),
+      [
+        { text: 'Later', style: 'cancel' },
+        {
+          text: 'Allow Now',
+          onPress: async () => {
+            if (needsBattery) {
+              await openBatteryOptimizationSettings();
+            }
+            if (needsExact) {
+              await openExactAlarmSettings();
+            } else if (needsFullScreenCheck) {
+              await openFullScreenIntentSettings();
+            }
+          },
+        },
+      ]
+    );
+  } catch (e) {
+    console.warn('First-run alarm setup prompt failed:', e);
+  }
+}
+
+/** Mirror notification settings into Android SharedPreferences for native AlarmActivity */
+export async function syncAlarmPreferencesToNative(
+  settingsOverride?: NotificationSettings
+): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    const settings = settingsOverride ?? (await getNotificationSettings());
+    NativeModules.AlarmLockScreen?.syncAlarmPreferences?.(
+      settings.alarmTone,
+      settings.soundEnabled,
+      settings.vibrationEnabled,
+      settings.snoozeDurationMinutes
+    );
+  } catch {}
+}
+
+/** Re-register active recurring triggers so updated tone/channel/snooze label take effect */
+export async function refreshActiveAlarmTriggers(): Promise<void> {
+  try {
+    const activeSchedules = await getTodaySchedules();
+    for (const item of activeSchedules) {
+      if (!item.effectiveTime) continue;
+      const todayLog = await getTodayActionForSchedule(item.schedule.id);
+      const alreadyHandledToday =
+        todayLog?.action === 'taken' || todayLog?.action === 'skipped';
+      await scheduleNotification(
+        item.schedule,
+        item.medication,
+        item.effectiveTime,
+        item.preset?.name,
+        undefined,
+        alreadyHandledToday
+      );
+    }
+  } catch (error) {
+    console.warn('Failed to refresh active alarm triggers:', error);
+  }
 }
 
 /** Get notification settings from AsyncStorage */
@@ -212,11 +1009,20 @@ export async function getNotificationSettings(): Promise<NotificationSettings> {
   return DEFAULT_NOTIFICATION_SETTINGS;
 }
 
-/** Save notification settings */
+/** Save notification settings and sync native prefs / active trigger labels */
 export async function saveNotificationSettings(
   settings: Partial<NotificationSettings>
 ): Promise<void> {
   const current = await getNotificationSettings();
   const updated = { ...current, ...settings };
   await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
+  await syncAlarmPreferencesToNative(updated);
+
+  const triggersNeedRefresh =
+    updated.snoozeDurationMinutes !== current.snoozeDurationMinutes ||
+    updated.alarmTone !== current.alarmTone ||
+    updated.soundEnabled !== current.soundEnabled;
+  if (triggersNeedRefresh) {
+    await refreshActiveAlarmTriggers();
+  }
 }

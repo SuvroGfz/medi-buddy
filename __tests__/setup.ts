@@ -47,32 +47,16 @@ jest.mock('expo-crypto', () => ({
   randomUUID: jest.fn(() => 'mock-uuid-' + Math.random().toString(36).substring(7)),
 }));
 
-// Mock expo-modules-core (used by alarmSound.ts to check native module availability)
-jest.mock('expo-modules-core', () => ({
-  requireOptionalNativeModule: jest.fn((name: string) => {
-    // Return a truthy stub so tests can exercise the expo-av path
-    if (name === 'ExponentAV') return { __mock: true };
-    return null;
-  }),
-  requireNativeModule: jest.fn((name: string) => {
-    if (name === 'ExponentAV') return { __mock: true };
-    throw new Error(`Cannot find native module '${name}'`);
-  }),
-}));
-
-// Mock expo-av
-jest.mock('expo-av', () => ({
-  Audio: {
-    Sound: {
-      createAsync: jest.fn().mockResolvedValue({
-        sound: {
-          stopAsync: jest.fn().mockResolvedValue(undefined),
-          unloadAsync: jest.fn().mockResolvedValue(undefined),
-        },
-      }),
-    },
-    setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
-  },
+// Mock expo-audio
+jest.mock('expo-audio', () => ({
+  setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+  createAudioPlayer: jest.fn(() => ({
+    loop: false,
+    volume: 1.0,
+    play: jest.fn(),
+    pause: jest.fn(),
+    release: jest.fn(),
+  })),
 }));
 
 // Mock expo-splash-screen

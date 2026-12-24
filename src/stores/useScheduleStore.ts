@@ -27,7 +27,7 @@ interface ScheduleState {
   getSchedulesForMedication: (medicationId: string) => Promise<MedicationSchedule[]>;
 }
 
-export const useScheduleStore = create<ScheduleState>((set) => ({
+export const useScheduleStore = create<ScheduleState>((set, get) => ({
   todaySchedules: [],
   timeGroups: [],
   intakeLogs: [],
@@ -95,13 +95,9 @@ export const useScheduleStore = create<ScheduleState>((set) => ({
 
   removeSchedule: async (id) => {
     try {
-      // Cancel notification if any
-      const allSchedules = await db.getTodaySchedules();
-      const target = allSchedules.find((s) => s.schedule.id === id);
-      if (target?.schedule.notificationId) {
-        const { cancelNotification } = await import('../services/notifications');
-        await cancelNotification(target.schedule.notificationId);
-      }
+      // Cancel all triggers & snoozes permanently for this deleted schedule
+      const { cancelPendingForSchedule } = await import('../services/notifications');
+      await cancelPendingForSchedule(id, false);
 
       await db.deleteSchedule(id);
 
@@ -123,7 +119,13 @@ export const useScheduleStore = create<ScheduleState>((set) => ({
         const { scheduleSnooze } = await import('../services/notifications');
         const medication = await getMedicationById(data.medicationId);
         if (medication) {
-          await scheduleSnooze(medication, data.scheduleId, data.scheduledTime);
+          const match = get().todaySchedules.find(
+            (s) => s.schedule.id === data.scheduleId
+          );
+          await scheduleSnooze(medication, data.scheduleId, data.scheduledTime, undefined, {
+            presetName: match?.preset?.name ?? '',
+            daysSummary: match?.schedule.daysOfWeek ?? '',
+          });
         }
       } else if (data.action === 'taken' || data.action === 'skipped') {
         // Remove any pending/snoozed alarm for this schedule so it won't still go off

@@ -1,0 +1,248 @@
+import { NativeModules, Platform } from 'react-native';
+
+const mockCreateTriggerNotification = jest.fn().mockResolvedValue('notif-id');
+const mockCancelNotification = jest.fn().mockResolvedValue(undefined);
+const mockCancelTriggerNotification = jest.fn().mockResolvedValue(undefined);
+const mockCancelDisplayedNotification = jest.fn().mockResolvedValue(undefined);
+const mockGetDisplayedNotifications = jest.fn().mockResolvedValue([]);
+const mockGetTriggerNotifications = jest.fn().mockResolvedValue([]);
+const mockGetNotificationSettings = jest.fn().mockResolvedValue({ android: { alarm: 1 } });
+const mockIsBatteryOptimizationEnabled = jest.fn().mockResolvedValue(false);
+const mockGetPowerManagerInfo = jest.fn().mockResolvedValue({ manufacturer: 'Google', activity: null });
+
+jest.mock('@notifee/react-native', () => ({
+  __esModule: true,
+  default: {
+    createChannel: jest.fn().mockResolvedValue(undefined),
+    requestPermission: jest.fn().mockResolvedValue(undefined),
+    createTriggerNotification: (...args: any[]) => mockCreateTriggerNotification(...args),
+    cancelNotification: (...args: any[]) => mockCancelNotification(...args),
+    cancelTriggerNotification: (...args: any[]) => mockCancelTriggerNotification(...args),
+    cancelDisplayedNotification: (...args: any[]) => mockCancelDisplayedNotification(...args),
+    getDisplayedNotifications: (...args: any[]) => mockGetDisplayedNotifications(...args),
+    getTriggerNotifications: (...args: any[]) => mockGetTriggerNotifications(...args),
+    getNotificationSettings: (...args: any[]) => mockGetNotificationSettings(...args),
+    isBatteryOptimizationEnabled: (...args: any[]) => mockIsBatteryOptimizationEnabled(...args),
+    getPowerManagerInfo: (...args: any[]) => mockGetPowerManagerInfo(...args),
+  },
+  TriggerType: { TIMESTAMP: 0 },
+  AlarmType: { SET_ALARM_CLOCK: 1, SET_AND_ALLOW_WHILE_IDLE: 2 },
+  RepeatFrequency: { DAILY: 1, WEEKLY: 2 },
+  AndroidCategory: { ALARM: 'alarm' },
+  AndroidImportance: { HIGH: 4 },
+  AndroidVisibility: { PUBLIC: 1 },
+  AndroidNotificationSetting: { ENABLED: 1, DISABLED: 0 },
+}));
+
+const mockLogIntake = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../src/db/intake', () => ({
+  logIntake: (...args: any[]) => mockLogIntake(...args),
+  getTodayActionForSchedule: jest.fn().mockResolvedValue(null),
+}));
+
+jest.mock('../../src/db/profiles', () => ({
+  getProfile: jest.fn().mockResolvedValue({
+    id: 'p1',
+    name: 'Rahim',
+    age: 65,
+    avatarEmoji: '👴',
+    isDefault: true,
+    createdAt: '',
+  }),
+}));
+
+jest.mock('../../src/db/schedules', () => ({
+  updateScheduleNotificationId: jest.fn().mockResolvedValue(undefined),
+  getSchedulesForPreset: jest.fn().mockResolvedValue([]),
+  getTodaySchedules: jest.fn().mockResolvedValue([]),
+}));
+
+import {
+  scheduleNotification,
+  scheduleSnooze,
+  handleNotificationAction,
+  getAlarmReliabilityStatus,
+  syncPendingAlarmActions,
+} from '../../src/services/notifications';
+
+describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (Platform as any).OS = 'android';
+    NativeModules.NotifeeApiModule = {};
+    NativeModules.AlarmLockScreen = {
+      canUseFullScreenIntent: jest.fn().mockResolvedValue(false),
+      cancelNativeSnooze: jest.fn(),
+      consumePendingAlarmActions: jest.fn().mockResolvedValue('[]'),
+      syncAlarmPreferences: jest.fn(),
+    };
+  });
+
+  afterAll(() => {
+    (Platform as any).OS = originalOS;
+  });
+
+  it('configures dedicated AlarmActivity fullScreenAction, silent Take Now, and full patient/med data', async () => {
+    await scheduleNotification(
+      {
+        id: 'sched-1',
+        medicationId: 'med-1',
+        timePresetId: 'preset-1',
+        customTime: null,
+        notificationId: null,
+        daysOfWeek: '1,3,5',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      {
+        id: 'med-1',
+        name: 'Metformin',
+        dosage: '500mg',
+        notes: 'Take after breakfast',
+        profileId: 'p1',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      '08:00',
+      'Morning'
+    );
+
+    expect(mockCreateTriggerNotification).toHaveBeenCalled();
+    const payload = mockCreateTriggerNotification.mock.calls[0][0];
+
+    expect(payload.android.fullScreenAction).toEqual({
+      id: 'default',
+      launchActivity: 'com.medibuddy.app.AlarmActivity',
+      mainComponent: 'MediBuddyAlarm',
+    });
+    expect(payload.android.actions[0]).toEqual({
+      title: 'Take Now',
+      pressAction: { id: 'take' },
+    });
+    expect(payload.data).toMatchObject({
+      scheduleId: 'sched-1',
+      medicationId: 'med-1',
+      medicationName: 'Metformin',
+      dosage: '500mg',
+      notes: 'Take after breakfast',
+      presetName: 'Morning',
+      daysSummary: 'Mon, Wed, Fri',
+      profileName: 'Rahim',
+      profileEmoji: '👴',
+      profileAge: '65',
+    });
+  });
+
+  it('schedules deterministic snooze_<scheduleId> and cancels prior snooze first', async () => {
+    await scheduleSnooze(
+      {
+        id: 'med-1',
+        name: 'Metformin',
+        dosage: '500mg',
+        notes: 'Take after breakfast',
+        profileId: 'p1',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      'sched-1',
+      '08:00',
+      15,
+      { presetName: 'Morning', daysSummary: 'Every day' }
+    );
+
+    expect(mockCancelTriggerNotification).toHaveBeenCalledWith('snooze_sched-1');
+    expect(NativeModules.AlarmLockScreen.cancelNativeSnooze).toHaveBeenCalledWith('sched-1');
+
+    const payload = mockCreateTriggerNotification.mock.calls[0][0];
+    expect(payload.id).toBe('snooze_sched-1');
+    expect(payload.data).toMatchObject({
+      isSnooze: 'true',
+      notes: 'Take after breakfast',
+      presetName: 'Morning',
+      daysSummary: 'Every day',
+      profileAge: '65',
+    });
+  });
+
+  it('handles foreground/background take and snooze actions consistently', async () => {
+    await handleNotificationAction(
+      'snooze',
+      {
+        scheduleId: 'sched-1',
+        medicationId: 'med-1',
+        medicationName: 'Metformin',
+        dosage: '500mg',
+        notes: 'After meal',
+        scheduledTime: '08:00',
+        presetName: 'Morning',
+        daysSummary: 'Every day',
+        profileId: 'p1',
+      },
+      'displayed-1'
+    );
+
+    expect(mockCreateTriggerNotification).toHaveBeenCalled();
+    expect(mockLogIntake).toHaveBeenCalledWith({
+      scheduleId: 'sched-1',
+      medicationId: 'med-1',
+      scheduledTime: '08:00',
+      action: 'snoozed',
+    });
+    expect(mockCancelDisplayedNotification).toHaveBeenCalledWith('displayed-1');
+
+    jest.clearAllMocks();
+
+    await handleNotificationAction(
+      'take',
+      {
+        scheduleId: 'sched-1',
+        medicationId: 'med-1',
+        scheduledTime: '08:00',
+      },
+      'displayed-2'
+    );
+
+    expect(mockLogIntake).toHaveBeenCalledWith({
+      scheduleId: 'sched-1',
+      medicationId: 'med-1',
+      scheduledTime: '08:00',
+      action: 'taken',
+    });
+    expect(mockCancelDisplayedNotification).toHaveBeenCalledWith('displayed-2');
+  });
+
+  it('reports real fullScreenIntentAllowed from AlarmLockScreen.canUseFullScreenIntent', async () => {
+    const status = await getAlarmReliabilityStatus();
+    expect(status.fullScreenIntentAllowed).toBe(false);
+    expect(NativeModules.AlarmLockScreen.canUseFullScreenIntent).toHaveBeenCalled();
+  });
+
+  it('drains pending native alarm actions queued by AlarmActivity', async () => {
+    NativeModules.AlarmLockScreen.consumePendingAlarmActions.mockResolvedValue(
+      JSON.stringify([
+        { action: 'taken', scheduleId: 'sched-1', medicationId: 'med-1', scheduledTime: '08:00' },
+        { action: 'snoozed', scheduleId: 'sched-2', medicationId: 'med-2', scheduledTime: '09:00' },
+      ])
+    );
+
+    await syncPendingAlarmActions();
+
+    expect(mockLogIntake).toHaveBeenCalledWith({
+      scheduleId: 'sched-1',
+      medicationId: 'med-1',
+      scheduledTime: '08:00',
+      action: 'taken',
+    });
+    expect(mockLogIntake).toHaveBeenCalledWith({
+      scheduleId: 'sched-2',
+      medicationId: 'med-2',
+      scheduledTime: '09:00',
+      action: 'snoozed',
+    });
+  });
+});

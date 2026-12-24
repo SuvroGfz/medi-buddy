@@ -13,7 +13,12 @@
         "expo-notifications",
         {
           "icon": "./assets/icon.png",
-          "color": "#14746F"
+          "color": "#14746F",
+          "sounds": [
+            "./assets/sounds/gentle_chime.wav",
+            "./assets/sounds/steady_pulse.wav",
+            "./assets/sounds/bright_alert.wav"
+          ]
         }
       ],
       "expo-sqlite",
@@ -37,12 +42,18 @@
               "displayName": "Next Dose",
               "description": "See your next medication dose at a glance",
               "ios": {
-                "supportedFamilies": ["systemSmall", "systemMedium"]
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium"
+                ]
               }
             }
           ]
         }
-      ]
+      ],
+      "expo-audio",
+      "expo-status-bar",
+      "./plugins/withAlarmSupport"
     ],
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -60,11 +71,7 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "package": "com.medibuddy.app",
-      "permissions": [
-        "android.permission.SCHEDULE_EXACT_ALARM",
-        "android.permission.RECEIVE_BOOT_COMPLETED"
-      ]
+      "package": "com.medibuddy.app"
     },
     "web": {
       "favicon": "./assets/favicon.png",

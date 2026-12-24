@@ -15,6 +15,7 @@ export interface Medication {
   name: string;
   dosage: string | null;
   notes: string | null;
+  profileId?: string | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;

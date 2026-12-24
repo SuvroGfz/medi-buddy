@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   RefreshControl,
+  TouchableOpacity,
+  AppState,
+  Platform,
 } from 'react-native';
 import { useFocusEffect, router } from 'expo-router';
 import { format } from 'date-fns';
@@ -13,6 +16,11 @@ import { useScheduleStore } from '../../src/stores/useScheduleStore';
 import { useProfileStore } from '../../src/stores/useProfileStore';
 import { TimelineItem, EmptyState, Button } from '../../src/components';
 import { formatTime, isTodayScheduled } from '../../src/utils/time';
+import {
+  promptFirstRunAlarmSetup,
+  getAlarmReliabilityStatus,
+  openFullScreenIntentSettings,
+} from '../../src/services/notifications';
 
 export default function TodayScreen() {
   const { colors } = useTheme();
@@ -28,11 +36,19 @@ export default function TodayScreen() {
     logAction,
   } = useScheduleStore();
   const userName = activeProfile?.name ?? null;
+  const [fsiDenied, setFsiDenied] = useState(false);
+
+  const checkFullScreenPermission = useCallback(async () => {
+    if (Platform.OS !== 'android') return;
+    const status = await getAlarmReliabilityStatus();
+    setFsiDenied(status.isNotifeeActive && !status.fullScreenIntentAllowed);
+  }, []);
 
   const refresh = useCallback(async () => {
     await loadTodaySchedules(activeProfile?.id);
     await loadIntakeLogs();
-  }, [loadTodaySchedules, loadIntakeLogs, activeProfile?.id]);
+    await checkFullScreenPermission();
+  }, [loadTodaySchedules, loadIntakeLogs, activeProfile?.id, checkFullScreenPermission]);
 
   useFocusEffect(
     useCallback(() => {
@@ -44,6 +60,16 @@ export default function TodayScreen() {
   useEffect(() => {
     refresh();
   }, [activeProfile?.id, refresh]);
+
+  useEffect(() => {
+    promptFirstRunAlarmSetup();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        checkFullScreenPermission();
+      }
+    });
+    return () => sub.remove();
+  }, [checkFullScreenPermission]);
 
   const todayDate = format(new Date(), 'EEEE, MMMM d');
 
@@ -78,6 +104,18 @@ export default function TodayScreen() {
         </Text>
         <Text style={styles.date}>{todayDate}</Text>
       </View>
+
+      {fsiDenied && (
+        <TouchableOpacity
+          style={styles.fsiBanner}
+          onPress={openFullScreenIntentSettings}
+          accessibilityRole="button"
+        >
+          <Text style={styles.fsiBannerText}>
+            ⚠️ Full-screen lock-screen alarms are disabled — tap to enable →
+          </Text>
+        </TouchableOpacity>
+      )}
 
       {todayGroups.length === 0 ? (
         <EmptyState
@@ -161,6 +199,21 @@ const makeStyles = (colors: ThemeColors) =>
     container: {
       flex: 1,
       backgroundColor: colors.surface,
+    },
+    fsiBanner: {
+      marginHorizontal: spacing.lg,
+      marginTop: spacing.md,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm + 2,
+      borderRadius: borderRadius.md,
+      backgroundColor: colors.warning + '22',
+      borderWidth: 1,
+      borderColor: colors.warning,
+    },
+    fsiBannerText: {
+      ...typography.bodySmall,
+      color: colors.textPrimary,
+      fontWeight: '600',
     },
     dateHeader: {
       backgroundColor: colors.primaryDark,

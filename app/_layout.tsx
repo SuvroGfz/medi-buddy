@@ -1,12 +1,22 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, AppState } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { router } from 'expo-router';
 import { ThemeProvider, useTheme } from '../src/theme';
-import { setupNotifications } from '../src/services/notifications';
+import '../src/services/notifeeBackground';
+import {
+  getNotifeeLib,
+  setupNotifications,
+  requestPermissions,
+  syncActiveAlarms,
+  syncPendingAlarmActions,
+  syncAlarmPreferencesToNative,
+  handleNotificationAction,
+} from '../src/services/notifications';
 import { getDatabase } from '../src/db/migrations';
 import { isOnboardingComplete } from '../src/services/userProfile';
 
@@ -27,6 +37,7 @@ function RootLayoutInner() {
   const [appReady, setAppReady] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const hasHandledInitialLayout = useRef(false);
+  const lastAlarmOpenRef = useRef<{ scheduleId: string; ts: number } | null>(null);
   const { colors, statusBarStyle } = useTheme();
 
   useEffect(() => {
@@ -34,6 +45,10 @@ function RootLayoutInner() {
       try {
         await getDatabase();
         await setupNotifications();
+        await syncAlarmPreferencesToNative();
+        await requestPermissions();
+        await syncPendingAlarmActions();
+        await syncActiveAlarms();
         const onboarded = await isOnboardingComplete();
         setNeedsOnboarding(!onboarded);
       } catch (e) {
@@ -57,52 +72,94 @@ function RootLayoutInner() {
     }
   }, [appReady, needsOnboarding]);
 
-  useEffect(() => {
-    // Navigate to alarm screen when a notification is received in foreground
-    const receivedSub = Notifications.addNotificationReceivedListener(
-      (notification) => {
-        const data = notification.request.content.data;
-        if (data?.scheduleId) {
-          router.push({
-            pathname: '/alarm',
-            params: {
-              scheduleId: data.scheduleId as string,
-              medicationId: data.medicationId as string,
-              medicationName: data.medicationName as string,
-              dosage: (data.dosage as string) ?? '',
-              scheduledTime: data.scheduledTime as string,
-              presetName: (data.presetName as string) ?? '',
-            },
-          });
-        }
-      }
-    );
+  const navigateToAlarm = useCallback((data: Record<string, unknown> | undefined) => {
+    if (!data?.scheduleId) return;
+    const scheduleId = String(data.scheduleId);
+    const now = Date.now();
+    if (
+      lastAlarmOpenRef.current &&
+      lastAlarmOpenRef.current.scheduleId === scheduleId &&
+      now - lastAlarmOpenRef.current.ts < 2000
+    ) {
+      return;
+    }
+    lastAlarmOpenRef.current = { scheduleId, ts: now };
 
-    // Navigate to alarm screen when user taps a notification
+    router.push({
+      pathname: '/alarm',
+      params: {
+        scheduleId,
+        medicationId: String(data.medicationId ?? ''),
+        medicationName: String(data.medicationName ?? 'Medication'),
+        dosage: String(data.dosage ?? ''),
+        notes: String(data.notes ?? ''),
+        scheduledTime: String(data.scheduledTime ?? ''),
+        presetName: String(data.presetName ?? ''),
+        daysSummary: String(data.daysSummary ?? ''),
+        profileId: String(data.profileId ?? ''),
+        profileName: String(data.profileName ?? ''),
+        profileEmoji: String(data.profileEmoji ?? ''),
+        profileAge: String(data.profileAge ?? ''),
+        isSnooze: String(data.isSnooze ?? ''),
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!appReady) return;
+
+    const notifeeLib = getNotifeeLib();
+    let unsubscribeNotifee: (() => void) | undefined;
+
+    if (notifeeLib) {
+      const { default: notifee, EventType } = notifeeLib;
+
+      notifee.getInitialNotification().then((initial) => {
+        if (initial?.notification?.data?.scheduleId) {
+          navigateToAlarm(initial.notification.data as Record<string, unknown>);
+        }
+      });
+
+      unsubscribeNotifee = notifee.onForegroundEvent(({ type, detail }) => {
+        const data = detail.notification?.data as Record<string, string | number | object> | undefined;
+        // When the user is actively using the app, let the notification with
+        // Take Now / Snooze action buttons show instead of hijacking the screen.
+        if (type === EventType.PRESS) {
+          navigateToAlarm(data as Record<string, unknown> | undefined);
+        } else if (type === EventType.ACTION_PRESS) {
+          handleNotificationAction(
+            detail.pressAction?.id,
+            data,
+            detail.notification?.id
+          );
+        }
+      });
+    } else {
+      Notifications.getLastNotificationResponseAsync().then((response) => {
+        const data = response?.notification.request.content.data as Record<string, unknown> | undefined;
+        navigateToAlarm(data);
+      });
+    }
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        syncPendingAlarmActions().then(() => syncActiveAlarms());
+      }
+    });
+
+    // Navigate to alarm screen when user taps a notification (Expo Go / iOS)
     const responseSub = Notifications.addNotificationResponseReceivedListener(
       (response) => {
-        const data = response.notification.request.content.data;
-        if (data?.scheduleId) {
-          router.push({
-            pathname: '/alarm',
-            params: {
-              scheduleId: data.scheduleId as string,
-              medicationId: data.medicationId as string,
-              medicationName: data.medicationName as string,
-              dosage: (data.dosage as string) ?? '',
-              scheduledTime: data.scheduledTime as string,
-              presetName: (data.presetName as string) ?? '',
-            },
-          });
-        }
+        navigateToAlarm(response.notification.request.content.data as Record<string, unknown>);
       }
     );
 
     return () => {
-      receivedSub.remove();
+      unsubscribeNotifee?.();
+      appStateSub.remove();
       responseSub.remove();
     };
-  }, []);
+  }, [appReady, navigateToAlarm]);
 
   if (!appReady) {
     return null; // Splash screen is still showing
@@ -181,9 +238,11 @@ function RootLayoutInner() {
 
 export default function RootLayout() {
   return (
-    <ThemeProvider>
-      <RootLayoutInner />
-    </ThemeProvider>
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <RootLayoutInner />
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }
 
