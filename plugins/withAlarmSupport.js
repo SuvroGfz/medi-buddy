@@ -230,9 +230,18 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
     const val ACTION_TAKE = "com.medibuddy.app.ACTION_NATIVE_TAKE"
     const val ACTION_SNOOZE = "com.medibuddy.app.ACTION_NATIVE_SNOOZE"
     const val ACTION_SKIP = "com.medibuddy.app.ACTION_NATIVE_SKIP"
+    const val EXTRA_AUTO_SNOOZE_COUNT = "autoSnoozeCount"
+    const val AUTO_STOP_TIMEOUT_MS = 60_000L
+    const val MAX_AUTO_SNOOZES = 5
     private const val SILENT_CHANNEL_ID = "med-alarm-silent"
 
-    private fun copyPayloadExtras(target: Intent, source: Intent) {
+    private fun readAutoSnoozeCount(source: Intent): Int {
+      val asString = source.getStringExtra(EXTRA_AUTO_SNOOZE_COUNT)?.toIntOrNull()
+      if (asString != null) return asString.coerceAtLeast(0)
+      return source.getIntExtra(EXTRA_AUTO_SNOOZE_COUNT, 0).coerceAtLeast(0)
+    }
+
+    fun copyPayloadExtras(target: Intent, source: Intent) {
       target.putExtra("scheduleId", source.getStringExtra("scheduleId") ?: "")
       target.putExtra("medicationId", source.getStringExtra("medicationId") ?: "")
       target.putExtra("medicationName", source.getStringExtra("medicationName") ?: "Medication")
@@ -245,6 +254,7 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
       target.putExtra("profileName", source.getStringExtra("profileName") ?: "")
       target.putExtra("profileEmoji", source.getStringExtra("profileEmoji") ?: "")
       target.putExtra("profileAge", source.getStringExtra("profileAge") ?: "")
+      target.putExtra(EXTRA_AUTO_SNOOZE_COUNT, readAutoSnoozeCount(source))
     }
 
     fun ensureSilentChannel(context: Context) {
@@ -296,7 +306,12 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
       }
     }
 
-    fun scheduleNativeSnooze(context: Context, payload: Intent, snoozeMinutes: Int) {
+    fun scheduleNativeSnooze(
+      context: Context,
+      payload: Intent,
+      snoozeMinutes: Int,
+      autoSnoozeCount: Int = 0
+    ) {
       val scheduleId = payload.getStringExtra("scheduleId") ?: return
       if (scheduleId.isBlank()) return
       val minutes = snoozeMinutes.coerceAtLeast(1)
@@ -305,6 +320,7 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
       val receiverIntent = Intent(context, AlarmSnoozeReceiver::class.java).apply {
         action = ACTION_SNOOZE_FIRE
         copyPayloadExtras(this, payload)
+        putExtra(EXTRA_AUTO_SNOOZE_COUNT, autoSnoozeCount.coerceAtLeast(0))
       }
       val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -347,6 +363,7 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
         put("profileEmoji", payload.getStringExtra("profileEmoji") ?: "")
         put("profileAge", payload.getStringExtra("profileAge") ?: "")
         put("snoozeMinutes", snoozeMinutes)
+        put("autoSnoozeCount", readAutoSnoozeCount(payload))
         put("timestamp", System.currentTimeMillis())
       }
   }
@@ -382,7 +399,7 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
       }
       ACTION_SNOOZE -> {
         dismissNotificationsForSchedule(context, scheduleId)
-        scheduleNativeSnooze(context, intent, snoozeMinutes)
+        scheduleNativeSnooze(context, intent, snoozeMinutes, 0)
         if (medicationId.isNotBlank() && medicationId != "test-med") {
           AlarmLockScreenModule.appendPendingAction(
             context,
@@ -393,6 +410,7 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
       }
     }
 
+    val autoSnoozeCount = readAutoSnoozeCount(intent)
     val medicationName = intent.getStringExtra("medicationName") ?: "Medication"
     val dosage = intent.getStringExtra("dosage") ?: ""
     val profileName = intent.getStringExtra("profileName") ?: ""
@@ -471,14 +489,25 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
     } else {
       ""
     }
-    val body = if (dosage.isNotBlank()) "$medicationName ($dosage) — snoozed" else "$medicationName — snoozed"
+    val title = if (autoSnoozeCount > 0) {
+      "💊 \${prefix}Auto-Snoozed ($autoSnoozeCount/$MAX_AUTO_SNOOZES)"
+    } else {
+      "💊 \${prefix}Snoozed Reminder"
+    }
+    val body = if (dosage.isNotBlank()) {
+      if (autoSnoozeCount > 0) "$medicationName ($dosage) — auto-snoozed ($autoSnoozeCount/$MAX_AUTO_SNOOZES)"
+      else "$medicationName ($dosage) — snoozed"
+    } else {
+      if (autoSnoozeCount > 0) "$medicationName — auto-snoozed ($autoSnoozeCount/$MAX_AUTO_SNOOZES)"
+      else "$medicationName — snoozed"
+    }
 
     val iconRes = context.resources.getIdentifier("notification_icon", "drawable", context.packageName)
       .takeIf { it != 0 } ?: context.applicationInfo.icon
 
     val notification = NotificationCompat.Builder(context, channelId)
       .setSmallIcon(iconRes)
-      .setContentTitle("💊 \${prefix}Snoozed Reminder")
+      .setContentTitle(title)
       .setContentText(body)
       .setPriority(NotificationCompat.PRIORITY_MAX)
       .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -512,6 +541,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -548,6 +579,14 @@ class AlarmActivity : Activity() {
   private var profileAge: String = ""
   private var isSnooze: Boolean = false
   private var snoozeMinutes: Int = 10
+  private var autoSnoozeCount: Int = 0
+
+  private val autoStopHandler = Handler(Looper.getMainLooper())
+  private val autoStopRunnable = Runnable {
+    if (isRinging) {
+      handleAutoTimeout()
+    }
+  }
 
   private lateinit var silencedBanner: TextView
 
@@ -674,6 +713,10 @@ class AlarmActivity : Activity() {
     profileEmoji = read("profileEmoji")
     profileAge = read("profileAge")
     isSnooze = read("isSnooze") == "true"
+    autoSnoozeCount = dataBundle?.getString(AlarmSnoozeReceiver.EXTRA_AUTO_SNOOZE_COUNT)?.toIntOrNull()
+      ?: srcIntent?.getStringExtra(AlarmSnoozeReceiver.EXTRA_AUTO_SNOOZE_COUNT)?.toIntOrNull()
+      ?: srcIntent?.getIntExtra(AlarmSnoozeReceiver.EXTRA_AUTO_SNOOZE_COUNT, 0)
+      ?: 0
 
     // Fallback to activeNotifications if intent lacked data
     if (scheduleId.isBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -697,8 +740,11 @@ class AlarmActivity : Activity() {
         profileEmoji = extras.getString("profileEmoji") ?: ""
         profileAge = extras.getString("profileAge") ?: ""
         isSnooze = extras.getString("isSnooze") == "true"
+        autoSnoozeCount = extras.getString(AlarmSnoozeReceiver.EXTRA_AUTO_SNOOZE_COUNT)?.toIntOrNull()
+          ?: extras.getInt(AlarmSnoozeReceiver.EXTRA_AUTO_SNOOZE_COUNT, 0)
       }
     }
+    autoSnoozeCount = autoSnoozeCount.coerceAtLeast(0)
   }
 
   private fun formatTime12h(hhmm: String): String {
@@ -731,7 +777,11 @@ class AlarmActivity : Activity() {
     val snoozeBtn = findViewById<Button>(R.id.alarmSnoozeBtn)
     val detailsLink = findViewById<TextView>(R.id.alarmDetailsLink)
 
-    if (isSnooze) {
+    if (isSnooze && autoSnoozeCount > 0) {
+      statusBadge.text = "💤  AUTO-SNOOZE $autoSnoozeCount/\${AlarmSnoozeReceiver.MAX_AUTO_SNOOZES}"
+      statusBadge.visibility = View.VISIBLE
+      headline.text = "Snoozed Medicine Alarm"
+    } else if (isSnooze) {
       statusBadge.text = "💤  SNOOZED REMINDER"
       statusBadge.visibility = View.VISIBLE
       headline.text = "Snoozed Medicine Alarm"
@@ -867,6 +917,12 @@ class AlarmActivity : Activity() {
     stopAlarmFeedback()
     isRinging = true
 
+    // Keep the screen awake ONLY during the bounded 60-second ringing window
+    // so a 15s/30s system display timeout does not cut off the alarm before
+    // the auto-snooze timer fires; cleared immediately in stopAlarmFeedback().
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    autoStopHandler.postDelayed(autoStopRunnable, AlarmSnoozeReceiver.AUTO_STOP_TIMEOUT_MS)
+
     val prefs = getSharedPreferences(AlarmLockScreenModule.PREFS_NAME, Context.MODE_PRIVATE)
     val soundEnabled = prefs.getBoolean(AlarmLockScreenModule.KEY_SOUND_ENABLED, true)
     val vibrationEnabled = prefs.getBoolean(AlarmLockScreenModule.KEY_VIBRATION_ENABLED, true)
@@ -921,6 +977,8 @@ class AlarmActivity : Activity() {
 
   private fun stopAlarmFeedback() {
     isRinging = false
+    autoStopHandler.removeCallbacks(autoStopRunnable)
+    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     try {
       mediaPlayer?.let {
         if (it.isPlaying) it.stop()
@@ -953,33 +1011,132 @@ class AlarmActivity : Activity() {
     stopAlarmFeedback()
     dismissActiveNotificationsForSchedule()
     if (scheduleId.isNotBlank()) {
-      scheduleNativeSnooze()
+      scheduleNativeSnooze(0)
       if (medicationId.isNotBlank() && medicationId != "test-med") {
         AlarmLockScreenModule.appendPendingAction(
           this,
-          buildActionJson("snoozed")
+          buildActionJson("snoozed", 0)
         )
       }
     }
     finish()
   }
 
-  private fun scheduleNativeSnooze() {
-    val payload = Intent().apply {
-      putExtra("scheduleId", scheduleId)
-      putExtra("medicationId", medicationId)
-      putExtra("medicationName", medicationName)
-      putExtra("dosage", dosage)
-      putExtra("notes", notes)
-      putExtra("scheduledTime", scheduledTime)
-      putExtra("presetName", presetName)
-      putExtra("daysSummary", daysSummary)
-      putExtra("profileId", profileId)
-      putExtra("profileName", profileName)
-      putExtra("profileEmoji", profileEmoji)
-      putExtra("profileAge", profileAge)
+  private fun handleAutoTimeout() {
+    stopAlarmFeedback()
+    dismissActiveNotificationsForSchedule()
+    if (scheduleId.isNotBlank()) {
+      if (autoSnoozeCount < AlarmSnoozeReceiver.MAX_AUTO_SNOOZES) {
+        val nextCount = autoSnoozeCount + 1
+        scheduleNativeSnooze(nextCount)
+        if (medicationId.isNotBlank() && medicationId != "test-med") {
+          AlarmLockScreenModule.appendPendingAction(
+            this,
+            buildActionJson("snoozed", nextCount)
+          )
+        }
+        val label = if (dosage.isNotBlank()) "$medicationName ($dosage)" else medicationName
+        postStatusNotification(
+          title = "💤 \${profilePrefix()}Auto-Snoozed ($nextCount/\${AlarmSnoozeReceiver.MAX_AUTO_SNOOZES})",
+          body = "$label — next reminder in \${snoozeMinutes}m",
+          count = nextCount
+        )
+      } else {
+        AlarmLockScreenModule.cancelNativeSnoozeInternal(this, scheduleId)
+        val label = if (dosage.isNotBlank()) "$medicationName ($dosage)" else medicationName
+        postStatusNotification(
+          title = "⏰ \${profilePrefix()}Missed Medicine",
+          body = "$label — unanswered after \${AlarmSnoozeReceiver.MAX_AUTO_SNOOZES} auto-snoozes",
+          count = autoSnoozeCount
+        )
+      }
     }
-    AlarmSnoozeReceiver.scheduleNativeSnooze(this, payload, snoozeMinutes)
+    finish()
+  }
+
+  private fun profilePrefix(): String =
+    if (profileName.isNotBlank()) {
+      (if (profileEmoji.isNotBlank()) "$profileEmoji " else "") + "$profileName: "
+    } else {
+      ""
+    }
+
+  private fun buildPayloadIntent(count: Int = autoSnoozeCount): Intent = Intent().apply {
+    putExtra("scheduleId", scheduleId)
+    putExtra("medicationId", medicationId)
+    putExtra("medicationName", medicationName)
+    putExtra("dosage", dosage)
+    putExtra("notes", notes)
+    putExtra("scheduledTime", scheduledTime)
+    putExtra("presetName", presetName)
+    putExtra("daysSummary", daysSummary)
+    putExtra("profileId", profileId)
+    putExtra("profileName", profileName)
+    putExtra("profileEmoji", profileEmoji)
+    putExtra("profileAge", profileAge)
+    putExtra(AlarmSnoozeReceiver.EXTRA_AUTO_SNOOZE_COUNT, count)
+  }
+
+  private fun scheduleNativeSnooze(nextAutoSnoozeCount: Int = 0) {
+    AlarmSnoozeReceiver.scheduleNativeSnooze(
+      this,
+      buildPayloadIntent(nextAutoSnoozeCount),
+      snoozeMinutes,
+      nextAutoSnoozeCount
+    )
+  }
+
+  private fun postStatusNotification(title: String, body: String, count: Int) {
+    if (scheduleId.isBlank()) return
+    AlarmSnoozeReceiver.ensureSilentChannel(this)
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    val payload = buildPayloadIntent(count)
+    val notifId = AlarmLockScreenModule.nativeNotificationId(scheduleId)
+    val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    } else {
+      PendingIntent.FLAG_UPDATE_CURRENT
+    }
+    val openIntent = Intent(this, AlarmActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      AlarmSnoozeReceiver.copyPayloadExtras(this, payload)
+      putExtra("isSnooze", "true")
+    }
+    val openPi = PendingIntent.getActivity(this, notifId, openIntent, piFlags)
+    val takePi = PendingIntent.getBroadcast(
+      this,
+      notifId + 1,
+      Intent(this, AlarmSnoozeReceiver::class.java).apply {
+        action = AlarmSnoozeReceiver.ACTION_TAKE
+        AlarmSnoozeReceiver.copyPayloadExtras(this, payload)
+      },
+      piFlags
+    )
+    val skipPi = PendingIntent.getBroadcast(
+      this,
+      notifId + 3,
+      Intent(this, AlarmSnoozeReceiver::class.java).apply {
+        action = AlarmSnoozeReceiver.ACTION_SKIP
+        AlarmSnoozeReceiver.copyPayloadExtras(this, payload)
+      },
+      piFlags
+    )
+    val iconRes = resources.getIdentifier("notification_icon", "drawable", packageName)
+      .takeIf { it != 0 } ?: applicationInfo.icon
+    val notification = NotificationCompat.Builder(this, "med-alarm-silent")
+      .setSmallIcon(iconRes)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setSilent(true)
+      .setOnlyAlertOnce(true)
+      .setAutoCancel(true)
+      .setContentIntent(openPi)
+      .addAction(0, "Take Now", takePi)
+      .addAction(0, "Skip", skipPi)
+      .build()
+    nm.notify(notifId, notification)
   }
 
   private fun handleViewDetails() {
@@ -1011,7 +1168,7 @@ class AlarmActivity : Activity() {
     }
   }
 
-  private fun buildActionJson(action: String): JSONObject = JSONObject().apply {
+  private fun buildActionJson(action: String, count: Int = autoSnoozeCount): JSONObject = JSONObject().apply {
     put("action", action)
     put("scheduleId", scheduleId)
     put("medicationId", medicationId)
@@ -1026,6 +1183,7 @@ class AlarmActivity : Activity() {
     put("profileEmoji", profileEmoji)
     put("profileAge", profileAge)
     put("snoozeMinutes", snoozeMinutes)
+    put("autoSnoozeCount", count)
     put("timestamp", System.currentTimeMillis())
   }
 

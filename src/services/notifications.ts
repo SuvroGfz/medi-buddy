@@ -26,6 +26,9 @@ const SETTINGS_KEY = '@medibuddy:notification_settings';
 const TONE_KEYS: AlarmToneKey[] = ['gentle_chime', 'steady_pulse', 'bright_alert'];
 const SILENT_CHANNEL_ID = 'med-alarm-silent';
 
+export const ALARM_AUTO_STOP_MS = 60_000;
+export const ALARM_MAX_AUTO_SNOOZES = 5;
+
 export type NotifeeLib = typeof import('@notifee/react-native');
 
 /**
@@ -208,6 +211,7 @@ async function scheduleAlarmTrigger(params: {
         category: AndroidCategory.ALARM,
         importance: AndroidImportance.HIGH,
         ...(soundName && { sound: soundName, loopSound: true }),
+        timeoutAfter: ALARM_AUTO_STOP_MS,
         autoCancel: false,
         ongoing: true,
         lightUpScreen: true,
@@ -664,7 +668,7 @@ export async function scheduleSnooze(
   scheduleId: string,
   scheduledTime: string,
   minutesFromNow?: number,
-  meta?: { presetName?: string; daysSummary?: string }
+  meta?: { presetName?: string; daysSummary?: string; autoSnoozeCount?: number }
 ): Promise<string> {
   const settings = await getNotificationSettings();
   const delay = minutesFromNow ?? settings.snoozeDurationMinutes;
@@ -673,13 +677,20 @@ export async function scheduleSnooze(
   const profilePrefix = profileName
     ? `${profileEmoji ? `${profileEmoji} ` : ''}${profileName}: `
     : '';
+  const autoSnoozeCount = Math.max(0, meta?.autoSnoozeCount ?? 0);
 
   await cancelSnoozeOnly(scheduleId);
 
   return scheduleAlarmTrigger({
     id: `snooze_${scheduleId}`,
-    title: `💊 ${profilePrefix}Snoozed Reminder`,
-    body: `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — snoozed ${delay}min`,
+    title:
+      autoSnoozeCount > 0
+        ? `💊 ${profilePrefix}Auto-Snoozed (${autoSnoozeCount}/${ALARM_MAX_AUTO_SNOOZES})`
+        : `💊 ${profilePrefix}Snoozed Reminder`,
+    body:
+      autoSnoozeCount > 0
+        ? `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — auto-snoozed ${delay}min (${autoSnoozeCount}/${ALARM_MAX_AUTO_SNOOZES})`
+        : `${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''} — snoozed ${delay}min`,
     triggerDate: trigger,
     data: {
       scheduleId,
@@ -699,6 +710,7 @@ export async function scheduleSnooze(
       profileEmoji,
       profileAge,
       isSnooze: 'true',
+      autoSnoozeCount: String(autoSnoozeCount),
     },
   });
 }

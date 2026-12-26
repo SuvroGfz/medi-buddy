@@ -119,6 +119,7 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     expect(mockCreateTriggerNotification).toHaveBeenCalled();
     const payload = mockCreateTriggerNotification.mock.calls[0][0];
 
+    expect(payload.android.timeoutAfter).toBe(60_000);
     expect(payload.android.fullScreenAction).toEqual({
       id: 'default',
       launchActivity: 'com.medibuddy.app.AlarmActivity',
@@ -171,11 +172,33 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     expect(payload.id).toBe('snooze_sched-1');
     expect(payload.data).toMatchObject({
       isSnooze: 'true',
+      autoSnoozeCount: '0',
       notes: 'Take after breakfast',
       presetName: 'Morning',
       daysSummary: 'Every day',
       profileAge: '65',
     });
+
+    await scheduleSnooze(
+      {
+        id: 'med-1',
+        name: 'Metformin',
+        dosage: '500mg',
+        notes: 'Take after breakfast',
+        profileId: 'p1',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      'sched-1',
+      '08:00',
+      15,
+      { presetName: 'Morning', daysSummary: 'Every day', autoSnoozeCount: 3 }
+    );
+
+    const autoPayload = mockCreateTriggerNotification.mock.calls[1][0];
+    expect(autoPayload.title).toContain('Auto-Snoozed (3/5)');
+    expect(autoPayload.data.autoSnoozeCount).toBe('3');
   });
 
   it('handles foreground/background take and snooze actions consistently', async () => {

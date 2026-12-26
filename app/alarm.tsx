@@ -16,6 +16,8 @@ import { StatusBar } from 'expo-status-bar';
 import { colors, typography, spacing, borderRadius } from '../src/theme';
 import { Button } from '../src/components';
 import {
+  ALARM_AUTO_STOP_MS,
+  ALARM_MAX_AUTO_SNOOZES,
   getNotificationSettings,
   scheduleSnooze,
   dismissActiveAlarmNotifications,
@@ -40,6 +42,7 @@ export default function AlarmScreen() {
     profileEmoji: string;
     profileAge: string;
     isSnooze: string;
+    autoSnoozeCount: string;
   }>();
 
   const {
@@ -56,13 +59,22 @@ export default function AlarmScreen() {
     profileEmoji = '',
     profileAge = '',
     isSnooze = '',
+    autoSnoozeCount = '0',
   } = params;
+
+  const parsedAutoSnoozeCount = Math.max(0, parseInt(autoSnoozeCount || '0', 10) || 0);
 
   const [snoozeMinutes, setSnoozeMinutes] = useState(10);
   const [silenced, setSilenced] = useState(false);
   const vibrationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const autoStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleAutoTimeoutRef = useRef<() => void>(() => {});
 
   const stopFeedback = useCallback(async () => {
+    if (autoStopTimerRef.current) {
+      clearTimeout(autoStopTimerRef.current);
+      autoStopTimerRef.current = null;
+    }
     await stopAlarmTone();
     if (vibrationIntervalRef.current) {
       clearInterval(vibrationIntervalRef.current);
@@ -99,6 +111,12 @@ export default function AlarmScreen() {
         vibrationIntervalRef.current = setInterval(() => {
           Vibration.vibrate([0, 500, 300, 500]);
         }, 2500);
+      }
+
+      if (active) {
+        autoStopTimerRef.current = setTimeout(() => {
+          if (active) handleAutoTimeoutRef.current();
+        }, ALARM_AUTO_STOP_MS);
       }
     }
 
@@ -162,7 +180,7 @@ export default function AlarmScreen() {
           scheduleId,
           scheduledTime,
           settings.snoozeDurationMinutes,
-          { presetName, daysSummary }
+          { presetName, daysSummary, autoSnoozeCount: 0 }
         );
         if (medicationId !== 'test-med') {
           await logIntake({
@@ -190,6 +208,65 @@ export default function AlarmScreen() {
     dismiss,
   ]);
 
+  const handleAutoTimeout = useCallback(async () => {
+    await stopFeedback();
+    if (scheduleId && medicationId && parsedAutoSnoozeCount < ALARM_MAX_AUTO_SNOOZES) {
+      try {
+        const settings = await getNotificationSettings();
+        await scheduleSnooze(
+          {
+            id: medicationId,
+            name: medicationName,
+            dosage,
+            notes,
+            profileId: profileId || null,
+            isActive: true,
+            createdAt: '',
+            updatedAt: '',
+          },
+          scheduleId,
+          scheduledTime,
+          settings.snoozeDurationMinutes,
+          {
+            presetName,
+            daysSummary,
+            autoSnoozeCount: parsedAutoSnoozeCount + 1,
+          }
+        );
+        if (medicationId !== 'test-med') {
+          await logIntake({
+            scheduleId,
+            medicationId,
+            scheduledTime,
+            action: 'snoozed',
+          });
+        }
+      } catch (e) {
+        console.warn('Failed to auto-snooze:', e);
+      }
+    }
+    await dismiss();
+  }, [
+    stopFeedback,
+    scheduleId,
+    medicationId,
+    parsedAutoSnoozeCount,
+    medicationName,
+    dosage,
+    notes,
+    profileId,
+    scheduledTime,
+    presetName,
+    daysSummary,
+    dismiss,
+  ]);
+
+  useEffect(() => {
+    handleAutoTimeoutRef.current = () => {
+      handleAutoTimeout();
+    };
+  }, [handleAutoTimeout]);
+
   const patientParts: string[] = [];
   if (profileName) {
     patientParts.push(profileEmoji ? `${profileEmoji} ${profileName}` : profileName);
@@ -209,7 +286,11 @@ export default function AlarmScreen() {
         {/* Status badge */}
         <View style={styles.statusBadge}>
           <Text style={styles.statusBadgeText}>
-            {isSnoozedAlarm ? '💤  SNOOZED REMINDER' : '⏰  SCHEDULED ALARM'}
+            {isSnoozedAlarm && parsedAutoSnoozeCount > 0
+              ? `💤  AUTO-SNOOZE ${parsedAutoSnoozeCount}/${ALARM_MAX_AUTO_SNOOZES}`
+              : isSnoozedAlarm
+                ? '💤  SNOOZED REMINDER'
+                : '⏰  SCHEDULED ALARM'}
           </Text>
         </View>
 

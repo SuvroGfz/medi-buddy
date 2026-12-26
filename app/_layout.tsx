@@ -102,6 +102,7 @@ function RootLayoutInner() {
         profileEmoji: String(data.profileEmoji ?? ''),
         profileAge: String(data.profileAge ?? ''),
         isSnooze: String(data.isSnooze ?? ''),
+        autoSnoozeCount: String(data.autoSnoozeCount ?? '0'),
       },
     });
   }, []);
