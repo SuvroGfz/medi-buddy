@@ -20,6 +20,7 @@ import {
   getNotificationSettings,
   saveNotificationSettings,
   getAlarmReliabilityStatus,
+  openNotificationSettings,
   openBatteryOptimizationSettings,
   openExactAlarmSettings,
   openPowerManagerSettings,
@@ -418,6 +419,24 @@ export default function SettingsScreen() {
           <Text style={styles.sectionSubtitle}>
             Allow MediBuddy to wake your screen and ring reliably even when the phone is locked or idle
           </Text>
+
+          <TouchableOpacity
+            style={styles.settingRow}
+            onPress={openNotificationSettings}
+            accessibilityRole="button"
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingLabel}>Notifications</Text>
+              <Text style={styles.settingHint}>
+                {reliability.notificationsAllowed
+                  ? 'Allowed — medicine reminders can alert you'
+                  : 'Denied — tap to enable app notifications'}
+              </Text>
+            </View>
+            <Text style={styles.reliabilityBadge}>
+              {reliability.notificationsAllowed ? '✓ OK' : '⚠️ Fix'}
+            </Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.settingRow}

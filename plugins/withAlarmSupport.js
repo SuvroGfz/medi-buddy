@@ -4,9 +4,17 @@ const {
   withAndroidManifest,
   withMainApplication,
   withMainActivity,
+  withAppBuildGradle,
   withDangerousMod,
   AndroidConfig,
 } = require('@expo/config-plugins');
+
+const REMOVED_PERMISSIONS = [
+  'android.permission.SYSTEM_ALERT_WINDOW',
+  'android.permission.RECORD_AUDIO',
+  'android.permission.READ_EXTERNAL_STORAGE',
+  'android.permission.WRITE_EXTERNAL_STORAGE',
+];
 
 const ALARM_PERMISSIONS = [
   'android.permission.SCHEDULE_EXACT_ALARM',
@@ -202,6 +210,7 @@ class AlarmLockScreenPackage : ReactPackage {
 
 const ALARM_SNOOZE_RECEIVER_KT = `package com.medibuddy.app
 
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -212,12 +221,31 @@ import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import org.json.JSONObject
 
 class AlarmSnoozeReceiver : BroadcastReceiver() {
 
   companion object {
     const val ACTION_SNOOZE_FIRE = "com.medibuddy.app.ACTION_SNOOZE_FIRE"
+    const val ACTION_TAKE = "com.medibuddy.app.ACTION_NATIVE_TAKE"
+    const val ACTION_SNOOZE = "com.medibuddy.app.ACTION_NATIVE_SNOOZE"
+    const val ACTION_SKIP = "com.medibuddy.app.ACTION_NATIVE_SKIP"
     private const val SILENT_CHANNEL_ID = "med-alarm-silent"
+
+    private fun copyPayloadExtras(target: Intent, source: Intent) {
+      target.putExtra("scheduleId", source.getStringExtra("scheduleId") ?: "")
+      target.putExtra("medicationId", source.getStringExtra("medicationId") ?: "")
+      target.putExtra("medicationName", source.getStringExtra("medicationName") ?: "Medication")
+      target.putExtra("dosage", source.getStringExtra("dosage") ?: "")
+      target.putExtra("notes", source.getStringExtra("notes") ?: "")
+      target.putExtra("scheduledTime", source.getStringExtra("scheduledTime") ?: "")
+      target.putExtra("presetName", source.getStringExtra("presetName") ?: "")
+      target.putExtra("daysSummary", source.getStringExtra("daysSummary") ?: "")
+      target.putExtra("profileId", source.getStringExtra("profileId") ?: "")
+      target.putExtra("profileName", source.getStringExtra("profileName") ?: "")
+      target.putExtra("profileEmoji", source.getStringExtra("profileEmoji") ?: "")
+      target.putExtra("profileAge", source.getStringExtra("profileAge") ?: "")
+    }
 
     fun ensureSilentChannel(context: Context) {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -240,31 +268,136 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or
           Intent.FLAG_ACTIVITY_CLEAR_TOP or
           Intent.FLAG_ACTIVITY_SINGLE_TOP
-        putExtra("scheduleId", payload.getStringExtra("scheduleId") ?: "")
-        putExtra("medicationId", payload.getStringExtra("medicationId") ?: "")
-        putExtra("medicationName", payload.getStringExtra("medicationName") ?: "Medication")
-        putExtra("dosage", payload.getStringExtra("dosage") ?: "")
-        putExtra("notes", payload.getStringExtra("notes") ?: "")
-        putExtra("scheduledTime", payload.getStringExtra("scheduledTime") ?: "")
-        putExtra("presetName", payload.getStringExtra("presetName") ?: "")
-        putExtra("daysSummary", payload.getStringExtra("daysSummary") ?: "")
-        putExtra("profileId", payload.getStringExtra("profileId") ?: "")
-        putExtra("profileName", payload.getStringExtra("profileName") ?: "")
-        putExtra("profileEmoji", payload.getStringExtra("profileEmoji") ?: "")
-        putExtra("profileAge", payload.getStringExtra("profileAge") ?: "")
+        copyPayloadExtras(this, payload)
         putExtra("isSnooze", "true")
       }
     }
+
+    fun dismissNotificationsForSchedule(context: Context, scheduleId: String) {
+      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        for (sbn in nm.activeNotifications) {
+          val tag = sbn.tag ?: ""
+          val key = sbn.key ?: ""
+          if (scheduleId.isBlank() ||
+            tag.contains(scheduleId) ||
+            key.contains(scheduleId) ||
+            sbn.id == AlarmLockScreenModule.nativeNotificationId(scheduleId)
+          ) {
+            if (sbn.tag != null) {
+              nm.cancel(sbn.tag, sbn.id)
+            } else {
+              nm.cancel(sbn.id)
+            }
+          }
+        }
+      } else if (scheduleId.isNotBlank()) {
+        nm.cancel(AlarmLockScreenModule.nativeNotificationId(scheduleId))
+      }
+    }
+
+    fun scheduleNativeSnooze(context: Context, payload: Intent, snoozeMinutes: Int) {
+      val scheduleId = payload.getStringExtra("scheduleId") ?: return
+      if (scheduleId.isBlank()) return
+      val minutes = snoozeMinutes.coerceAtLeast(1)
+      val triggerAt = System.currentTimeMillis() + minutes * 60_000L
+      val requestCode = AlarmLockScreenModule.nativeSnoozeRequestCode(scheduleId)
+      val receiverIntent = Intent(context, AlarmSnoozeReceiver::class.java).apply {
+        action = ACTION_SNOOZE_FIRE
+        copyPayloadExtras(this, payload)
+      }
+      val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      } else {
+        PendingIntent.FLAG_UPDATE_CURRENT
+      }
+      val pi = PendingIntent.getBroadcast(context, requestCode, receiverIntent, piFlags)
+      val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+
+      try {
+        val showIntent = PendingIntent.getActivity(
+          context,
+          requestCode + 1,
+          buildAlarmActivityIntent(context, receiverIntent),
+          piFlags
+        )
+        am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
+      } catch (_: SecurityException) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        } else {
+          am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+      }
+    }
+
+    private fun buildActionJson(payload: Intent, action: String, snoozeMinutes: Int): JSONObject =
+      JSONObject().apply {
+        put("action", action)
+        put("scheduleId", payload.getStringExtra("scheduleId") ?: "")
+        put("medicationId", payload.getStringExtra("medicationId") ?: "")
+        put("medicationName", payload.getStringExtra("medicationName") ?: "Medication")
+        put("dosage", payload.getStringExtra("dosage") ?: "")
+        put("notes", payload.getStringExtra("notes") ?: "")
+        put("scheduledTime", payload.getStringExtra("scheduledTime") ?: "")
+        put("presetName", payload.getStringExtra("presetName") ?: "")
+        put("daysSummary", payload.getStringExtra("daysSummary") ?: "")
+        put("profileId", payload.getStringExtra("profileId") ?: "")
+        put("profileName", payload.getStringExtra("profileName") ?: "")
+        put("profileEmoji", payload.getStringExtra("profileEmoji") ?: "")
+        put("profileAge", payload.getStringExtra("profileAge") ?: "")
+        put("snoozeMinutes", snoozeMinutes)
+        put("timestamp", System.currentTimeMillis())
+      }
   }
 
   override fun onReceive(context: Context, intent: Intent) {
     val scheduleId = intent.getStringExtra("scheduleId") ?: return
+    val medicationId = intent.getStringExtra("medicationId") ?: ""
+    val prefs = context.getSharedPreferences(AlarmLockScreenModule.PREFS_NAME, Context.MODE_PRIVATE)
+    val snoozeMinutes = prefs.getInt(AlarmLockScreenModule.KEY_SNOOZE_MINUTES, 10).coerceAtLeast(1)
+
+    when (intent.action) {
+      ACTION_TAKE -> {
+        AlarmLockScreenModule.cancelNativeSnoozeInternal(context, scheduleId)
+        dismissNotificationsForSchedule(context, scheduleId)
+        if (medicationId.isNotBlank() && medicationId != "test-med") {
+          AlarmLockScreenModule.appendPendingAction(
+            context,
+            buildActionJson(intent, "taken", snoozeMinutes)
+          )
+        }
+        return
+      }
+      ACTION_SKIP -> {
+        AlarmLockScreenModule.cancelNativeSnoozeInternal(context, scheduleId)
+        dismissNotificationsForSchedule(context, scheduleId)
+        if (medicationId.isNotBlank() && medicationId != "test-med") {
+          AlarmLockScreenModule.appendPendingAction(
+            context,
+            buildActionJson(intent, "skipped", snoozeMinutes)
+          )
+        }
+        return
+      }
+      ACTION_SNOOZE -> {
+        dismissNotificationsForSchedule(context, scheduleId)
+        scheduleNativeSnooze(context, intent, snoozeMinutes)
+        if (medicationId.isNotBlank() && medicationId != "test-med") {
+          AlarmLockScreenModule.appendPendingAction(
+            context,
+            buildActionJson(intent, "snoozed", snoozeMinutes)
+          )
+        }
+        return
+      }
+    }
+
     val medicationName = intent.getStringExtra("medicationName") ?: "Medication"
     val dosage = intent.getStringExtra("dosage") ?: ""
     val profileName = intent.getStringExtra("profileName") ?: ""
     val profileEmoji = intent.getStringExtra("profileEmoji") ?: ""
 
-    val prefs = context.getSharedPreferences(AlarmLockScreenModule.PREFS_NAME, Context.MODE_PRIVATE)
     val soundEnabled = prefs.getBoolean(AlarmLockScreenModule.KEY_SOUND_ENABLED, true)
     val tone = prefs.getString(AlarmLockScreenModule.KEY_TONE, "gentle_chime") ?: "gentle_chime"
 
@@ -305,6 +438,34 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
     }
     val alarmPi = PendingIntent.getActivity(context, notifId, alarmIntent, piFlags)
 
+    val takePi = PendingIntent.getBroadcast(
+      context,
+      notifId + 1,
+      Intent(context, AlarmSnoozeReceiver::class.java).apply {
+        action = ACTION_TAKE
+        copyPayloadExtras(this, intent)
+      },
+      piFlags
+    )
+    val snoozePi = PendingIntent.getBroadcast(
+      context,
+      notifId + 2,
+      Intent(context, AlarmSnoozeReceiver::class.java).apply {
+        action = ACTION_SNOOZE
+        copyPayloadExtras(this, intent)
+      },
+      piFlags
+    )
+    val skipPi = PendingIntent.getBroadcast(
+      context,
+      notifId + 3,
+      Intent(context, AlarmSnoozeReceiver::class.java).apply {
+        action = ACTION_SKIP
+        copyPayloadExtras(this, intent)
+      },
+      piFlags
+    )
+
     val prefix = if (profileName.isNotBlank()) {
       (if (profileEmoji.isNotBlank()) "$profileEmoji " else "") + "$profileName: "
     } else {
@@ -326,6 +487,9 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
       .setAutoCancel(false)
       .setContentIntent(alarmPi)
       .setFullScreenIntent(alarmPi, true)
+      .addAction(0, "Take Now", takePi)
+      .addAction(0, "Snooze \${snoozeMinutes}m", snoozePi)
+      .addAction(0, "Skip", skipPi)
       .build()
 
     nm.notify(notifId, notification)
@@ -336,7 +500,6 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
 const ALARM_ACTIVITY_KT = `package com.medibuddy.app
 
 import android.app.Activity
-import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -484,7 +647,6 @@ class AlarmActivity : Activity() {
           WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
       )
     }
-    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
   }
 
   private fun extractPayload(srcIntent: Intent?) {
@@ -646,26 +808,7 @@ class AlarmActivity : Activity() {
   }
 
   private fun dismissActiveNotificationsForSchedule() {
-    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      for (sbn in nm.activeNotifications) {
-        val tag = sbn.tag ?: ""
-        val key = sbn.key ?: ""
-        if (scheduleId.isBlank() ||
-          tag.contains(scheduleId) ||
-          key.contains(scheduleId) ||
-          sbn.id == AlarmLockScreenModule.nativeNotificationId(scheduleId)
-        ) {
-          if (sbn.tag != null) {
-            nm.cancel(sbn.tag, sbn.id)
-          } else {
-            nm.cancel(sbn.id)
-          }
-        }
-      }
-    } else if (scheduleId.isNotBlank()) {
-      nm.cancel(AlarmLockScreenModule.nativeNotificationId(scheduleId))
-    }
+    AlarmSnoozeReceiver.dismissNotificationsForSchedule(this, scheduleId)
   }
 
   private fun postSilentReminderNotification() {
@@ -822,10 +965,7 @@ class AlarmActivity : Activity() {
   }
 
   private fun scheduleNativeSnooze() {
-    val triggerAt = System.currentTimeMillis() + snoozeMinutes * 60_000L
-    val requestCode = AlarmLockScreenModule.nativeSnoozeRequestCode(scheduleId)
-    val receiverIntent = Intent(this, AlarmSnoozeReceiver::class.java).apply {
-      action = AlarmSnoozeReceiver.ACTION_SNOOZE_FIRE
+    val payload = Intent().apply {
       putExtra("scheduleId", scheduleId)
       putExtra("medicationId", medicationId)
       putExtra("medicationName", medicationName)
@@ -839,29 +979,7 @@ class AlarmActivity : Activity() {
       putExtra("profileEmoji", profileEmoji)
       putExtra("profileAge", profileAge)
     }
-    val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    } else {
-      PendingIntent.FLAG_UPDATE_CURRENT
-    }
-    val pi = PendingIntent.getBroadcast(this, requestCode, receiverIntent, piFlags)
-    val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-
-    try {
-      val showIntent = PendingIntent.getActivity(
-        this,
-        requestCode + 1,
-        AlarmSnoozeReceiver.buildAlarmActivityIntent(this, receiverIntent),
-        piFlags
-      )
-      am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
-    } catch (_: SecurityException) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-      } else {
-        am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-      }
-    }
+    AlarmSnoozeReceiver.scheduleNativeSnooze(this, payload, snoozeMinutes)
   }
 
   private fun handleViewDetails() {
@@ -1240,16 +1358,32 @@ function withAlarmSupport(config) {
       AndroidConfig.Permissions.addPermission(manifest, permission);
     }
 
-    // Deduplicate <uses-permission> entries
-    if (Array.isArray(manifest.manifest['uses-permission'])) {
-      const seen = new Set();
-      manifest.manifest['uses-permission'] = manifest.manifest['uses-permission'].filter((entry) => {
-        const name = entry.$?.['android:name'];
-        if (!name || seen.has(name)) return false;
-        seen.add(name);
-        return true;
+    // Deduplicate <uses-permission> entries and strip unused high-risk permissions
+    manifest.manifest.$ = manifest.manifest.$ || {};
+    if (!manifest.manifest.$['xmlns:tools']) {
+      manifest.manifest.$['xmlns:tools'] = 'http://schemas.android.com/tools';
+    }
+
+    const removedSet = new Set(REMOVED_PERMISSIONS);
+    const existingPerms = Array.isArray(manifest.manifest['uses-permission'])
+      ? manifest.manifest['uses-permission']
+      : [];
+    const seen = new Set();
+    const cleanedPerms = existingPerms.filter((entry) => {
+      const name = entry.$?.['android:name'];
+      if (!name || removedSet.has(name) || seen.has(name)) return false;
+      seen.add(name);
+      return true;
+    });
+    for (const perm of REMOVED_PERMISSIONS) {
+      cleanedPerms.push({
+        $: {
+          'android:name': perm,
+          'tools:node': 'remove',
+        },
       });
     }
+    manifest.manifest['uses-permission'] = cleanedPerms;
 
     const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
     const activities = mainApp.activity || [];
@@ -1336,6 +1470,9 @@ function withAlarmSupport(config) {
       'import android.content.Intent',
       'import android.content.IntentFilter',
       'import android.view.KeyEvent',
+      'import androidx.core.view.WindowCompat',
+      'import androidx.core.view.WindowInsetsCompat',
+      'import androidx.core.view.WindowInsetsControllerCompat',
     ];
     for (const imp of importsToAdd) {
       if (!src.includes(imp)) {
@@ -1359,8 +1496,23 @@ function withAlarmSupport(config) {
     }
   }
 
+  private fun hideSystemNavigationBar() {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.navigationBars())
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      hideSystemNavigationBar()
+    }
+  }
+
   override fun onResume() {
     super.onResume()
+    hideSystemNavigationBar()
     if (!alarmScreenOffRegistered) {
       val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1405,6 +1557,55 @@ function withAlarmSupport(config) {
     }
 
     mod.modResults.contents = src;
+    return mod;
+  });
+
+  config = withAppBuildGradle(config, (mod) => {
+    let contents = mod.modResults.contents;
+
+    const releaseSigningSnippet = `
+def medibuddyKeystorePropsFile = new File(System.getProperty("user.home"), ".config/medibuddy/keystore.properties")
+def medibuddyKeystoreProps = new Properties()
+if (medibuddyKeystorePropsFile.exists()) {
+    medibuddyKeystorePropsFile.withInputStream { medibuddyKeystoreProps.load(it) }
+}
+def medibuddyStoreFile = System.getenv("MEDIBUDDY_UPLOAD_STORE_FILE") ?: medibuddyKeystoreProps.getProperty("storeFile")
+def medibuddyStorePassword = System.getenv("MEDIBUDDY_UPLOAD_STORE_PASSWORD") ?: medibuddyKeystoreProps.getProperty("storePassword")
+def medibuddyKeyAlias = System.getenv("MEDIBUDDY_UPLOAD_KEY_ALIAS") ?: medibuddyKeystoreProps.getProperty("keyAlias")
+def medibuddyKeyPassword = System.getenv("MEDIBUDDY_UPLOAD_KEY_PASSWORD") ?: medibuddyKeystoreProps.getProperty("keyPassword")
+def hasMedibuddyReleaseSigning = medibuddyStoreFile != null && new File(medibuddyStoreFile).exists() && medibuddyStorePassword != null && medibuddyKeyAlias != null && medibuddyKeyPassword != null
+`;
+
+    if (!contents.includes('medibuddyKeystorePropsFile')) {
+      contents = contents.replace('android {', `${releaseSigningSnippet}\nandroid {`);
+    }
+
+    if (!contents.includes('signingConfigs.release') && contents.includes('signingConfigs {')) {
+      contents = contents.replace(
+        /signingConfigs\s*\{\s*\n\s*debug\s*\{([\s\S]*?)\}\s*\n\s*\}/,
+        `signingConfigs {
+        debug {$1}
+        release {
+            if (hasMedibuddyReleaseSigning) {
+                storeFile file(medibuddyStoreFile)
+                storePassword medibuddyStorePassword
+                keyAlias medibuddyKeyAlias
+                keyPassword medibuddyKeyPassword
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }`
+      );
+
+      contents = contents.replace(
+        /(buildTypes\s*\{[\s\S]*?\n\s{8}release\s*\{[\s\S]*?)signingConfig signingConfigs\.debug/,
+        '$1signingConfig hasMedibuddyReleaseSigning ? signingConfigs.release : signingConfigs.debug'
+      );
+    }
+
+    mod.modResults.contents = contents;
     return mod;
   });
 

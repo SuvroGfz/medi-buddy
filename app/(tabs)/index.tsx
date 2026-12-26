@@ -19,8 +19,10 @@ import { formatTime, isTodayScheduled } from '../../src/utils/time';
 import {
   promptFirstRunAlarmSetup,
   getAlarmReliabilityStatus,
-  openFullScreenIntentSettings,
+  getMissingAlarmPermissions,
+  MissingAlarmPermission,
 } from '../../src/services/notifications';
+import { isOnboardingComplete } from '../../src/services/userProfile';
 
 export default function TodayScreen() {
   const { colors } = useTheme();
@@ -36,19 +38,19 @@ export default function TodayScreen() {
     logAction,
   } = useScheduleStore();
   const userName = activeProfile?.name ?? null;
-  const [fsiDenied, setFsiDenied] = useState(false);
+  const [missingPerms, setMissingPerms] = useState<MissingAlarmPermission[]>([]);
 
-  const checkFullScreenPermission = useCallback(async () => {
+  const checkAlarmPermissions = useCallback(async () => {
     if (Platform.OS !== 'android') return;
     const status = await getAlarmReliabilityStatus();
-    setFsiDenied(status.isNotifeeActive && !status.fullScreenIntentAllowed);
+    setMissingPerms(getMissingAlarmPermissions(status));
   }, []);
 
   const refresh = useCallback(async () => {
     await loadTodaySchedules(activeProfile?.id);
     await loadIntakeLogs();
-    await checkFullScreenPermission();
-  }, [loadTodaySchedules, loadIntakeLogs, activeProfile?.id, checkFullScreenPermission]);
+    await checkAlarmPermissions();
+  }, [loadTodaySchedules, loadIntakeLogs, activeProfile?.id, checkAlarmPermissions]);
 
   useFocusEffect(
     useCallback(() => {
@@ -62,14 +64,27 @@ export default function TodayScreen() {
   }, [activeProfile?.id, refresh]);
 
   useEffect(() => {
-    promptFirstRunAlarmSetup();
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        checkFullScreenPermission();
+    let active = true;
+    isOnboardingComplete().then((complete) => {
+      if (active && complete) {
+        promptFirstRunAlarmSetup();
       }
     });
-    return () => sub.remove();
-  }, [checkFullScreenPermission]);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        checkAlarmPermissions();
+        isOnboardingComplete().then((complete) => {
+          if (active && complete) {
+            promptFirstRunAlarmSetup({ onResume: true });
+          }
+        });
+      }
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, [checkAlarmPermissions]);
 
   const todayDate = format(new Date(), 'EEEE, MMMM d');
 
@@ -105,14 +120,22 @@ export default function TodayScreen() {
         <Text style={styles.date}>{todayDate}</Text>
       </View>
 
-      {fsiDenied && (
+      {missingPerms.length > 0 && (
         <TouchableOpacity
           style={styles.fsiBanner}
-          onPress={openFullScreenIntentSettings}
+          onPress={() => {
+            if (missingPerms.length === 1) {
+              missingPerms[0].open();
+            } else {
+              promptFirstRunAlarmSetup({ force: true });
+            }
+          }}
           accessibilityRole="button"
         >
           <Text style={styles.fsiBannerText}>
-            ⚠️ Full-screen lock-screen alarms are disabled — tap to enable →
+            {missingPerms.length === 1
+              ? `⚠️ ${missingPerms[0].label} is disabled — tap to enable →`
+              : `⚠️ Missing alarm setup: ${missingPerms.map((p) => p.label).join(', ')} — tap to fix →`}
           </Text>
         </TouchableOpacity>
       )}

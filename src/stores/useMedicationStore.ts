@@ -1,6 +1,9 @@
 import { create } from 'zustand';
-import { Medication, MedicationSchedule } from '../types';
+import { Medication } from '../types';
 import * as db from '../db';
+import { getPresetById } from '../db/presets';
+import { getTodayActionForSchedule } from '../db/intake';
+import { cancelAllForMedication, scheduleNotification } from '../services/notifications';
 
 interface MedicationState {
   medications: Medication[];
@@ -47,6 +50,43 @@ export const useMedicationStore = create<MedicationState>((set, get) => ({
   editMedication: async (id, data) => {
     try {
       await db.updateMedication(id, data);
+
+      if (data.isActive === false) {
+        const schedules = await db.getSchedulesForMedication(id);
+        await cancelAllForMedication(schedules);
+      } else if (data.isActive === true) {
+        const updatedMed = await db.getMedicationById(id);
+        if (updatedMed) {
+          const schedules = await db.getSchedulesForMedication(id);
+
+          for (const schedule of schedules) {
+            if (!schedule.isActive) continue;
+            let effectiveTime = schedule.customTime ?? undefined;
+            let presetName: string | undefined;
+            if (schedule.timePresetId) {
+              const preset = await getPresetById(schedule.timePresetId);
+              if (preset) {
+                effectiveTime = preset.time;
+                presetName = preset.name;
+              }
+            }
+            if (effectiveTime) {
+              const todayLog = await getTodayActionForSchedule(schedule.id);
+              const alreadyHandledToday =
+                todayLog?.action === 'taken' || todayLog?.action === 'skipped';
+              await scheduleNotification(
+                schedule,
+                updatedMed,
+                effectiveTime,
+                presetName,
+                undefined,
+                alreadyHandledToday
+              );
+            }
+          }
+        }
+      }
+
       set((state) => ({
         medications: state.medications.map((m) =>
           m.id === id ? { ...m, ...data, updatedAt: new Date().toISOString() } : m

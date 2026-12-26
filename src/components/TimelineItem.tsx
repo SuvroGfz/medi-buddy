@@ -62,7 +62,13 @@ export function TimelineItem({
         </View>
       </View>
 
-      {!status && (
+      {status && (
+        <View style={styles.statusRow}>
+          <Text style={styles.statusText}>{getStatusText()}</Text>
+        </View>
+      )}
+
+      {status !== 'taken' && status !== 'skipped' && (
         <View style={styles.actions}>
           <TouchableOpacity
             style={[styles.actionBtn, styles.takeBtn]}
@@ -73,14 +79,16 @@ export function TimelineItem({
             <Text style={styles.takeBtnText}>✓ Take</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[styles.actionBtn, styles.snoozeBtn]}
-            onPress={onSnooze}
-            accessibilityRole="button"
-            accessibilityLabel={`Snooze ${item.medication.name} reminder`}
-          >
-            <Text style={styles.snoozeBtnText}>💤 Snooze</Text>
-          </TouchableOpacity>
+          {!isPast && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.snoozeBtn]}
+              onPress={onSnooze}
+              accessibilityRole="button"
+              accessibilityLabel={`Snooze ${item.medication.name} reminder`}
+            >
+              <Text style={styles.snoozeBtnText}>💤 Snooze</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             style={[styles.actionBtn, styles.skipBtn]}
@@ -90,12 +98,6 @@ export function TimelineItem({
           >
             <Text style={styles.skipBtnText}>Skip</Text>
           </TouchableOpacity>
-        </View>
-      )}
-
-      {status && (
-        <View style={styles.statusRow}>
-          <Text style={styles.statusText}>{getStatusText()}</Text>
         </View>
       )}
     </View>

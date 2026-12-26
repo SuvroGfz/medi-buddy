@@ -32,6 +32,7 @@ jest.mock('@notifee/react-native', () => ({
   AndroidImportance: { HIGH: 4 },
   AndroidVisibility: { PUBLIC: 1 },
   AndroidNotificationSetting: { ENABLED: 1, DISABLED: 0 },
+  AuthorizationStatus: { NOT_DETERMINED: -1, DENIED: 0, AUTHORIZED: 1, PROVISIONAL: 2 },
 }));
 
 const mockLogIntake = jest.fn().mockResolvedValue(undefined);
@@ -61,9 +62,13 @@ import {
   scheduleNotification,
   scheduleSnooze,
   handleNotificationAction,
+  cancelAllForMedication,
   getAlarmReliabilityStatus,
+  getMissingAlarmPermissions,
+  promptFirstRunAlarmSetup,
   syncPendingAlarmActions,
 } from '../../src/services/notifications';
+import { Alert } from 'react-native';
 
 describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
   const originalOS = Platform.OS;
@@ -122,6 +127,10 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     expect(payload.android.actions[0]).toEqual({
       title: 'Take Now',
       pressAction: { id: 'take' },
+    });
+    expect(payload.android.actions[2]).toEqual({
+      title: 'Skip',
+      pressAction: { id: 'skip' },
     });
     expect(payload.data).toMatchObject({
       scheduleId: 'sched-1',
@@ -214,6 +223,85 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
       action: 'taken',
     });
     expect(mockCancelDisplayedNotification).toHaveBeenCalledWith('displayed-2');
+
+    jest.clearAllMocks();
+
+    await handleNotificationAction(
+      'skip',
+      {
+        scheduleId: 'sched-1',
+        medicationId: 'med-1',
+        scheduledTime: '08:00',
+      },
+      'displayed-3'
+    );
+
+    expect(mockLogIntake).toHaveBeenCalledWith({
+      scheduleId: 'sched-1',
+      medicationId: 'med-1',
+      scheduledTime: '08:00',
+      action: 'skipped',
+    });
+    expect(mockCancelDisplayedNotification).toHaveBeenCalledWith('displayed-3');
+  });
+
+  it('cancels deterministic Notifee trigger IDs, snoozes, and native alarms when disabling a medication', async () => {
+    await cancelAllForMedication([
+      {
+        id: 'sched-1',
+        medicationId: 'med-1',
+        timePresetId: 'preset-1',
+        customTime: null,
+        notificationId: 'med_sched-1',
+        daysOfWeek: '1,2,3,4,5,6,7',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]);
+
+    expect(mockCancelTriggerNotification).toHaveBeenCalledWith('med_sched-1');
+    expect(mockCancelTriggerNotification).toHaveBeenCalledWith('snooze_sched-1');
+    expect(mockCancelTriggerNotification).toHaveBeenCalledWith('med_sched-1_d1');
+    expect(mockCancelTriggerNotification).toHaveBeenCalledWith('med_sched-1_d7');
+    expect(NativeModules.AlarmLockScreen.cancelNativeSnooze).toHaveBeenCalledWith('sched-1');
+  });
+
+  it('lists all missing alarm permissions and prompts on boot without persisting suppression', async () => {
+    mockGetNotificationSettings.mockResolvedValueOnce({
+      authorizationStatus: 0,
+      android: { alarm: 0 },
+    });
+    mockIsBatteryOptimizationEnabled.mockResolvedValueOnce(true);
+
+    const status = await getAlarmReliabilityStatus();
+    expect(status.notificationsAllowed).toBe(false);
+    expect(status.exactAlarmAllowed).toBe(false);
+    expect(status.batteryOptimizationEnabled).toBe(true);
+    expect(status.fullScreenIntentAllowed).toBe(false);
+
+    const missing = getMissingAlarmPermissions(status);
+    expect(missing.map((m) => m.key)).toEqual([
+      'notifications',
+      'battery',
+      'exactAlarm',
+      'fullScreenIntent',
+    ]);
+
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    mockGetNotificationSettings.mockResolvedValueOnce({
+      authorizationStatus: 0,
+      android: { alarm: 0 },
+    });
+    mockIsBatteryOptimizationEnabled.mockResolvedValueOnce(true);
+
+    await promptFirstRunAlarmSetup({ force: true });
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Keep Medicine Alarms Reliable',
+      expect.stringContaining('• Full-Screen Lock-Screen Alarm'),
+      expect.any(Array)
+    );
+    alertSpy.mockRestore();
   });
 
   it('reports real fullScreenIntentAllowed from AlarmLockScreen.canUseFullScreenIntent', async () => {
@@ -222,11 +310,12 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     expect(NativeModules.AlarmLockScreen.canUseFullScreenIntent).toHaveBeenCalled();
   });
 
-  it('drains pending native alarm actions queued by AlarmActivity', async () => {
+  it('drains pending native alarm actions queued by AlarmActivity / AlarmSnoozeReceiver', async () => {
     NativeModules.AlarmLockScreen.consumePendingAlarmActions.mockResolvedValue(
       JSON.stringify([
         { action: 'taken', scheduleId: 'sched-1', medicationId: 'med-1', scheduledTime: '08:00' },
         { action: 'snoozed', scheduleId: 'sched-2', medicationId: 'med-2', scheduledTime: '09:00' },
+        { action: 'skipped', scheduleId: 'sched-3', medicationId: 'med-3', scheduledTime: '10:00' },
       ])
     );
 
@@ -243,6 +332,12 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
       medicationId: 'med-2',
       scheduledTime: '09:00',
       action: 'snoozed',
+    });
+    expect(mockLogIntake).toHaveBeenCalledWith({
+      scheduleId: 'sched-3',
+      medicationId: 'med-3',
+      scheduledTime: '10:00',
+      action: 'skipped',
     });
   });
 });

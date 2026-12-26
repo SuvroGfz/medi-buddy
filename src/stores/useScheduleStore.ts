@@ -76,7 +76,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
           }
         }
 
-        if (medication && effectiveTime) {
+        if (medication && medication.isActive && effectiveTime) {
           await scheduleNotification(schedule, medication, effectiveTime, presetName);
         }
       }

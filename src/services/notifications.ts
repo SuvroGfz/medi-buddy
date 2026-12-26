@@ -222,6 +222,7 @@ async function scheduleAlarmTrigger(params: {
         actions: [
           { title: 'Take Now', pressAction: { id: 'take' } },
           { title: `Snooze ${settings.snoozeDurationMinutes}m`, pressAction: { id: 'snooze' } },
+          { title: 'Skip', pressAction: { id: 'skip' } },
         ],
         visibility: AndroidVisibility.PUBLIC,
       },
@@ -477,20 +478,40 @@ async function cancelTriggersForScheduleOnly(
   }
   const notifeeLib = getNotifeeLib();
   if (notifeeLib) {
-    const triggers = await notifeeLib.default.getTriggerNotifications();
-    for (const item of triggers) {
-      if (item.notification.data?.scheduleId === scheduleId && item.notification.id) {
-        await notifeeLib.default.cancelTriggerNotification(item.notification.id);
+    const knownTriggerIds = [
+      `med_${scheduleId}`,
+      `snooze_${scheduleId}`,
+      ...[1, 2, 3, 4, 5, 6, 7].map((d) => `med_${scheduleId}_d${d}`),
+    ];
+    for (const triggerId of knownTriggerIds) {
+      try {
+        await notifeeLib.default.cancelTriggerNotification(triggerId);
+      } catch (error) {
+        console.warn('Failed to cancel Notifee trigger by id:', triggerId, error);
       }
+    }
+    try {
+      const triggers = await notifeeLib.default.getTriggerNotifications();
+      for (const item of triggers) {
+        if (item.notification.data?.scheduleId === scheduleId && item.notification.id) {
+          await notifeeLib.default.cancelTriggerNotification(item.notification.id);
+        }
+      }
+    } catch (error) {
+      console.warn('Failed to scan Notifee trigger notifications:', error);
     }
     await dismissActiveAlarmNotifications(scheduleId);
   }
 
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-  for (const item of scheduled) {
-    if (item.content?.data?.scheduleId === scheduleId) {
-      await cancelNotification(item.identifier);
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    for (const item of scheduled) {
+      if (item.content?.data?.scheduleId === scheduleId) {
+        await cancelNotification(item.identifier);
+      }
     }
+  } catch (error) {
+    console.warn('Failed to scan scheduled Expo notifications:', error);
   }
 
   if (Platform.OS === 'android') {
@@ -683,7 +704,7 @@ export async function scheduleSnooze(
 }
 
 /**
- * Shared action handler for notification buttons (Take Now / Snooze),
+ * Shared action handler for notification buttons (Take Now / Snooze / Skip),
  * used by both foreground (app/_layout.tsx) and background (notifeeBackground.ts).
  */
 export async function handleNotificationAction(
@@ -719,6 +740,22 @@ export async function handleNotificationAction(
       }
     } catch (e) {
       console.warn('Take notification action failed:', e);
+    }
+  } else if (actionId === 'skip') {
+    try {
+      if (isRealMed) {
+        await logIntake({
+          scheduleId,
+          medicationId,
+          scheduledTime,
+          action: 'skipped',
+        });
+        await cancelPendingForSchedule(scheduleId, true);
+      } else {
+        await cancelSnoozeOnly(scheduleId);
+      }
+    } catch (e) {
+      console.warn('Skip notification action failed:', e);
     }
   } else if (actionId === 'snooze' && medicationId) {
     try {
@@ -758,14 +795,14 @@ export async function handleNotificationAction(
 }
 
 interface PendingNativeAlarmAction {
-  action: 'taken' | 'snoozed';
+  action: 'taken' | 'skipped' | 'snoozed';
   scheduleId: string;
   medicationId: string;
   scheduledTime: string;
   timestamp?: number;
 }
 
-/** Drain Take/Snooze actions queued by native AlarmActivity while JS was killed */
+/** Drain Take/Skip/Snooze actions queued by native AlarmActivity / AlarmSnoozeReceiver while JS was killed */
 export async function syncPendingAlarmActions(): Promise<void> {
   if (Platform.OS !== 'android') return;
   try {
@@ -785,6 +822,14 @@ export async function syncPendingAlarmActions(): Promise<void> {
           action: 'taken',
         });
         await cancelPendingForSchedule(item.scheduleId, true);
+      } else if (item.action === 'skipped') {
+        await logIntake({
+          scheduleId: item.scheduleId,
+          medicationId: item.medicationId,
+          scheduledTime: item.scheduledTime ?? '',
+          action: 'skipped',
+        });
+        await cancelPendingForSchedule(item.scheduleId, true);
       } else if (item.action === 'snoozed') {
         await logIntake({
           scheduleId: item.scheduleId,
@@ -801,6 +846,7 @@ export async function syncPendingAlarmActions(): Promise<void> {
 
 export interface AlarmReliabilityStatus {
   isNotifeeActive: boolean;
+  notificationsAllowed: boolean;
   exactAlarmAllowed: boolean;
   batteryOptimizationEnabled: boolean;
   fullScreenIntentAllowed: boolean;
@@ -808,12 +854,25 @@ export interface AlarmReliabilityStatus {
   hasPowerManagerActivity: boolean;
 }
 
-/** Inspect Android exact-alarm, battery optimization, full-screen intent, and OEM power-manager status */
+export type MissingAlarmPermissionKey =
+  | 'notifications'
+  | 'battery'
+  | 'exactAlarm'
+  | 'fullScreenIntent';
+
+export interface MissingAlarmPermission {
+  key: MissingAlarmPermissionKey;
+  label: string;
+  open: () => Promise<void>;
+}
+
+/** Inspect Android notification, exact-alarm, battery optimization, full-screen intent, and OEM power-manager status */
 export async function getAlarmReliabilityStatus(): Promise<AlarmReliabilityStatus> {
   const notifeeLib = getNotifeeLib();
   if (!notifeeLib) {
     return {
       isNotifeeActive: false,
+      notificationsAllowed: true,
       exactAlarmAllowed: true,
       batteryOptimizationEnabled: false,
       fullScreenIntentAllowed: true,
@@ -822,7 +881,7 @@ export async function getAlarmReliabilityStatus(): Promise<AlarmReliabilityStatu
     };
   }
 
-  const { default: notifee, AndroidNotificationSetting } = notifeeLib;
+  const { default: notifee, AndroidNotificationSetting, AuthorizationStatus } = notifeeLib;
   try {
     const [notifSettings, batteryOpt, powerInfo, fullScreenAllowed] = await Promise.all([
       notifee.getNotificationSettings(),
@@ -832,8 +891,11 @@ export async function getAlarmReliabilityStatus(): Promise<AlarmReliabilityStatu
         ? Promise.resolve(NativeModules.AlarmLockScreen.canUseFullScreenIntent())
         : Promise.resolve(true),
     ]);
+    const deniedValue = AuthorizationStatus?.DENIED ?? 0;
+    const notificationsAllowed = notifSettings.authorizationStatus !== deniedValue;
     return {
       isNotifeeActive: true,
+      notificationsAllowed,
       exactAlarmAllowed: notifSettings.android.alarm === AndroidNotificationSetting.ENABLED,
       batteryOptimizationEnabled: batteryOpt,
       fullScreenIntentAllowed: Boolean(fullScreenAllowed),
@@ -843,6 +905,7 @@ export async function getAlarmReliabilityStatus(): Promise<AlarmReliabilityStatu
   } catch {
     return {
       isNotifeeActive: true,
+      notificationsAllowed: true,
       exactAlarmAllowed: true,
       batteryOptimizationEnabled: false,
       fullScreenIntentAllowed: true,
@@ -850,6 +913,21 @@ export async function getAlarmReliabilityStatus(): Promise<AlarmReliabilityStatu
       hasPowerManagerActivity: false,
     };
   }
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  const notifeeLib = getNotifeeLib();
+  if (notifeeLib) {
+    try {
+      await notifeeLib.default.openNotificationSettings();
+      return;
+    } catch {}
+  }
+  await IntentLauncher.startActivityAsync(
+    'android.settings.APP_NOTIFICATION_SETTINGS',
+    { extra: { 'android.provider.extra.APP_PACKAGE': 'com.medibuddy.app' } }
+  );
 }
 
 export async function openBatteryOptimizationSettings(): Promise<void> {
@@ -908,56 +986,113 @@ export async function openFullScreenIntentSettings(): Promise<void> {
   }
 }
 
-const ALARM_SETUP_PROMPTED_KEY = '@medibuddy:alarm_setup_prompted_v1';
+/** Return the ordered list of Android permissions still missing for reliable alarms */
+export function getMissingAlarmPermissions(
+  status: AlarmReliabilityStatus
+): MissingAlarmPermission[] {
+  if (!status.isNotifeeActive) return [];
+  const missing: MissingAlarmPermission[] = [];
+  if (!status.notificationsAllowed) {
+    missing.push({
+      key: 'notifications',
+      label: 'Notifications',
+      open: openNotificationSettings,
+    });
+  }
+  if (status.batteryOptimizationEnabled) {
+    missing.push({
+      key: 'battery',
+      label: 'Unrestricted Battery',
+      open: openBatteryOptimizationSettings,
+    });
+  }
+  if (!status.exactAlarmAllowed) {
+    missing.push({
+      key: 'exactAlarm',
+      label: 'Exact Alarms',
+      open: openExactAlarmSettings,
+    });
+  }
+  if (!status.fullScreenIntentAllowed) {
+    missing.push({
+      key: 'fullScreenIntent',
+      label: 'Full-Screen Lock-Screen Alarm',
+      open: openFullScreenIntentSettings,
+    });
+  }
+  return missing;
+}
+
+// Track per-boot state in memory (NOT AsyncStorage) so missing permissions are
+// re-prompted on every cold boot until configured, without looping in one session.
+let hasPromptedPermissionsThisSession = false;
+let guidedSetupActive = false;
+const attemptedStepsThisSession = new Set<MissingAlarmPermissionKey>();
 
 /**
- * On first run on Android, proactively guide the user through any OS-level
- * permissions that Android doesn't auto-grant (Unrestricted Battery, Exact Alarms,
- * Full-Screen Lock-Screen Intent on Android 14+) so they don't have to hunt in Settings.
+ * On every boot on Android while any alarm permission is missing (Notifications,
+ * Unrestricted Battery, Exact Alarms, Full-Screen Lock-Screen Intent), guide the
+ * user through each missing setting one screen at a time.
  */
-export async function promptFirstRunAlarmSetup(): Promise<void> {
+export async function promptFirstRunAlarmSetup(options?: {
+  force?: boolean;
+  onResume?: boolean;
+}): Promise<void> {
   if (Platform.OS !== 'android') return;
+  if (options?.onResume && !guidedSetupActive) return;
+  if (!options?.force && !options?.onResume && hasPromptedPermissionsThisSession) return;
+
   try {
-    const alreadyPrompted = await AsyncStorage.getItem(ALARM_SETUP_PROMPTED_KEY);
-    if (alreadyPrompted === 'true') return;
-
     const status = await getAlarmReliabilityStatus();
-    if (!status.isNotifeeActive) return;
+    const missing = getMissingAlarmPermissions(status);
 
-    const needsBattery = status.batteryOptimizationEnabled;
-    const needsExact = !status.exactAlarmAllowed;
-    const needsFullScreenCheck = !status.fullScreenIntentAllowed;
-
-    if (!needsBattery && !needsExact && !needsFullScreenCheck) {
-      await AsyncStorage.setItem(ALARM_SETUP_PROMPTED_KEY, 'true');
+    if (missing.length === 0) {
+      guidedSetupActive = false;
+      attemptedStepsThisSession.clear();
       return;
     }
 
-    await AsyncStorage.setItem(ALARM_SETUP_PROMPTED_KEY, 'true');
+    if (options?.force) {
+      attemptedStepsThisSession.clear();
+    }
 
-    Alert.alert(
-      'Keep Medicine Alarms Reliable',
-      'To ring on time and wake your lock screen, MediBuddy needs permission to run unrestricted in the background' +
-        (needsFullScreenCheck ? ' and show full-screen alarms over the lock screen.' : '.'),
-      [
-        { text: 'Later', style: 'cancel' },
-        {
-          text: 'Allow Now',
-          onPress: async () => {
-            if (needsBattery) {
-              await openBatteryOptimizationSettings();
-            }
-            if (needsExact) {
-              await openExactAlarmSettings();
-            } else if (needsFullScreenCheck) {
-              await openFullScreenIntentSettings();
-            }
-          },
+    const remaining = missing.filter((item) => !attemptedStepsThisSession.has(item.key));
+    if (remaining.length === 0) {
+      guidedSetupActive = false;
+      return;
+    }
+
+    const next = remaining[0];
+    hasPromptedPermissionsThisSession = true;
+
+    const listText = missing.map((item) => `• ${item.label}`).join('\n');
+    const isFollowUp = Boolean(options?.onResume && attemptedStepsThisSession.size > 0);
+    const title = isFollowUp
+      ? `Next Permission: ${next.label}`
+      : 'Keep Medicine Alarms Reliable';
+    const message = isFollowUp
+      ? `Still needed for reliable alarms:\n${listText}\n\nTap below to configure ${next.label}.`
+      : `To ring on time and wake your lock screen, please enable:\n${listText}`;
+
+    Alert.alert(title, message, [
+      {
+        text: 'Later',
+        style: 'cancel',
+        onPress: () => {
+          guidedSetupActive = false;
         },
-      ]
-    );
+      },
+      {
+        text: `Configure ${remaining.length > 1 ? 'Next' : 'Now'}`,
+        onPress: async () => {
+          guidedSetupActive = true;
+          attemptedStepsThisSession.add(next.key);
+          await next.open();
+        },
+      },
+    ]);
   } catch (e) {
-    console.warn('First-run alarm setup prompt failed:', e);
+    console.warn('Alarm setup prompt failed:', e);
   }
 }
 

@@ -19,6 +19,7 @@ import {
 } from '../src/services/notifications';
 import { getDatabase } from '../src/db/migrations';
 import { isOnboardingComplete } from '../src/services/userProfile';
+import { useScheduleStore } from '../src/stores/useScheduleStore';
 
 // Keep the splash screen visible while we load
 SplashScreen.preventAutoHideAsync();
@@ -131,7 +132,9 @@ function RootLayoutInner() {
             detail.pressAction?.id,
             data,
             detail.notification?.id
-          );
+          ).then(() => {
+            useScheduleStore.getState().loadIntakeLogs();
+          });
         }
       });
     } else {

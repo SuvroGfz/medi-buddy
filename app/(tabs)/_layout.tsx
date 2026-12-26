@@ -8,6 +8,7 @@ import { ProfileSwitcher } from '../../src/components';
 export default function TabLayout() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, 8);
 
   return (
     <Tabs
@@ -17,9 +18,9 @@ export default function TabLayout() {
         tabBarStyle: {
           backgroundColor: colors.card,
           borderTopColor: colors.divider,
-          height: 60 + insets.bottom,
-          paddingBottom: Math.max(insets.bottom, 6),
-          paddingTop: 8,
+          height: 74 + bottomInset,
+          paddingBottom: bottomInset,
+          paddingTop: 6,
         },
         tabBarLabel: ({ focused, color, children }) => (
           <View style={styles.labelWrap}>
@@ -83,12 +84,14 @@ export default function TabLayout() {
 const styles = StyleSheet.create({
   tabIcon: {
     fontSize: 22,
+    includeFontPadding: false,
   },
   labelWrap: {
     alignItems: 'center',
   },
   labelText: {
     ...typography.caption,
+    includeFontPadding: false,
   },
   underline: {
     marginTop: 3,
