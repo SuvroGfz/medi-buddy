@@ -10,6 +10,7 @@ import {
   Modal,
   KeyboardAvoidingView,
   Platform,
+  Switch,
 } from 'react-native';
 import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
@@ -29,7 +30,7 @@ export default function MedicationDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { medications, editMedication, removeMedication } = useMedicationStore();
   const { presets, loadPresets } = usePresetStore();
-  const { addSchedule, removeSchedule, getSchedulesForMedication } = useScheduleStore();
+  const { addSchedule, toggleSchedule, removeSchedule, getSchedulesForMedication } = useScheduleStore();
 
   const medication = medications.find((m) => m.id === id);
 
@@ -144,6 +145,24 @@ export default function MedicationDetailScreen() {
     }
   };
 
+  const handleToggleMedication = async (isActive: boolean) => {
+    if (!id) return;
+    try {
+      await editMedication(id, { isActive });
+    } catch {
+      Alert.alert('Error', 'Failed to update medication status.');
+    }
+  };
+
+  const handleToggleSchedule = async (scheduleId: string, isActive: boolean) => {
+    try {
+      await toggleSchedule(scheduleId, isActive);
+      await loadSchedules();
+    } catch {
+      Alert.alert('Error', 'Failed to update alarm status.');
+    }
+  };
+
   const handleDeleteSchedule = (scheduleId: string) => {
     Alert.alert('Remove Schedule', 'Remove this schedule?', [
       { text: 'Cancel', style: 'cancel' },
@@ -252,12 +271,35 @@ export default function MedicationDetailScreen() {
             </>
           ) : (
             <View style={styles.infoCard}>
-              <Text style={styles.medName}>{medication.name}</Text>
-              {medication.dosage && (
-                <Text style={styles.medDosage}>{medication.dosage}</Text>
-              )}
+              <View style={styles.infoRow}>
+                <View style={styles.infoText}>
+                  <Text style={[styles.medName, !medication.isActive && styles.textInactive]}>
+                    {medication.name}
+                  </Text>
+                  {medication.dosage && (
+                    <Text style={styles.medDosage}>{medication.dosage}</Text>
+                  )}
+                </View>
+                <View style={styles.medToggleWrap}>
+                  <Text style={styles.medToggleLabel}>
+                    {medication.isActive ? 'On' : 'Off'}
+                  </Text>
+                  <Switch
+                    value={medication.isActive}
+                    onValueChange={handleToggleMedication}
+                    trackColor={{ false: colors.disabled, true: colors.primaryLight }}
+                    thumbColor={medication.isActive ? colors.primary : colors.textSecondary}
+                    accessibilityLabel={`Toggle ${medication.name} ${medication.isActive ? 'off' : 'on'}`}
+                  />
+                </View>
+              </View>
               {medication.notes && (
                 <Text style={styles.medNotes}>{medication.notes}</Text>
+              )}
+              {!medication.isActive && (
+                <Text style={styles.pausedHint}>
+                  Medication is paused — all its alarms are turned off.
+                </Text>
               )}
             </View>
           )}
@@ -267,37 +309,59 @@ export default function MedicationDetailScreen() {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Schedules</Text>
           <Text style={styles.sectionSubtitle}>
-            Set when you need to take this medication.
+            Set when you need to take this medication or pause individual alarms.
           </Text>
 
-          {schedules.map((schedule) => (
-            <TouchableOpacity
-              key={schedule.id}
-              style={styles.scheduleItem}
-              onLongPress={() => handleDeleteSchedule(schedule.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`Schedule: ${getScheduleLabel(schedule)}. Long press to delete.`}
-            >
-              <Text style={styles.scheduleLabel}>
-                {getScheduleLabel(schedule)}
-              </Text>
-              <Text style={styles.scheduleDays}>
-                {schedule.daysOfWeek === ALL_DAYS
-                  ? 'Every day'
-                  : schedule.daysOfWeek
-                      .split(',')
-                      .map((d) => ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][Number(d)])
-                      .join(', ')}
-              </Text>
-              <TouchableOpacity
-                style={styles.removeBtn}
-                onPress={() => handleDeleteSchedule(schedule.id)}
-                accessibilityLabel={`Remove schedule ${getScheduleLabel(schedule)}`}
+          {schedules.map((schedule) => {
+            const effectivelyActive = medication.isActive && schedule.isActive;
+            return (
+              <View
+                key={schedule.id}
+                style={[
+                  styles.scheduleItem,
+                  !effectivelyActive && styles.scheduleItemInactive,
+                ]}
               >
-                <Text style={styles.removeBtnText}>✕</Text>
-              </TouchableOpacity>
-            </TouchableOpacity>
-          ))}
+                <View style={styles.scheduleInfo}>
+                  <Text
+                    style={[
+                      styles.scheduleLabel,
+                      !effectivelyActive && styles.textInactive,
+                    ]}
+                  >
+                    {getScheduleLabel(schedule)}
+                  </Text>
+                  <Text style={styles.scheduleDays}>
+                    {schedule.daysOfWeek === ALL_DAYS
+                      ? 'Every day'
+                      : schedule.daysOfWeek
+                          .split(',')
+                          .map((d) => ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][Number(d)])
+                          .join(', ')}
+                    {!schedule.isActive
+                      ? ' • Paused'
+                      : !medication.isActive
+                        ? ' • Med paused'
+                        : ''}
+                  </Text>
+                </View>
+                <Switch
+                  value={schedule.isActive}
+                  onValueChange={(value) => handleToggleSchedule(schedule.id, value)}
+                  trackColor={{ false: colors.disabled, true: colors.primaryLight }}
+                  thumbColor={schedule.isActive ? colors.primary : colors.textSecondary}
+                  accessibilityLabel={`Toggle alarm ${getScheduleLabel(schedule)} ${schedule.isActive ? 'off' : 'on'}`}
+                />
+                <TouchableOpacity
+                  style={styles.removeBtn}
+                  onPress={() => handleDeleteSchedule(schedule.id)}
+                  accessibilityLabel={`Remove schedule ${getScheduleLabel(schedule)}`}
+                >
+                  <Text style={styles.removeBtnText}>✕</Text>
+                </TouchableOpacity>
+              </View>
+            );
+          })}
 
           <Button
             title="＋ Add Schedule"
@@ -479,6 +543,33 @@ const makeStyles = (colors: ThemeColors) =>
       borderRadius: borderRadius.lg,
       padding: spacing.lg,
     },
+    infoRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+    },
+    infoText: {
+      flex: 1,
+    },
+    medToggleWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    medToggleLabel: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      fontWeight: '600',
+    },
+    pausedHint: {
+      ...typography.caption,
+      color: colors.danger,
+      marginTop: spacing.sm,
+    },
+    textInactive: {
+      color: colors.textSecondary,
+    },
     medName: {
       ...typography.h2,
       color: colors.textPrimary,
@@ -501,16 +592,22 @@ const makeStyles = (colors: ThemeColors) =>
       marginBottom: spacing.sm,
       flexDirection: 'row',
       alignItems: 'center',
+      gap: spacing.sm,
+    },
+    scheduleItemInactive: {
+      opacity: 0.6,
+    },
+    scheduleInfo: {
+      flex: 1,
     },
     scheduleLabel: {
       ...typography.bodySmall,
       color: colors.textPrimary,
-      flex: 1,
     },
     scheduleDays: {
       ...typography.caption,
       color: colors.textSecondary,
-      marginRight: spacing.sm,
+      marginTop: 2,
     },
     removeBtn: {
       width: 32,

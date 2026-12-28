@@ -10,7 +10,7 @@ import {
   DeviceEventEmitter,
   ScrollView,
 } from 'react-native';
-import { useLocalSearchParams, router } from 'expo-router';
+import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { colors, typography, spacing, borderRadius } from '../src/theme';
@@ -131,6 +131,20 @@ export default function AlarmScreen() {
       stopFeedback();
     };
   }, [scheduleId, stopFeedback]);
+
+  // Stop audio/vibration immediately if the user navigates to another route/tab
+  // while this JS fallback alarm screen remains mounted in the navigation stack.
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        if (Platform.OS === 'android') {
+          NativeModules.AlarmLockScreen?.setInAppAlarmActive?.(false);
+        }
+        stopFeedback();
+        setSilenced(true);
+      };
+    }, [stopFeedback])
+  );
 
   const dismiss = useCallback(async () => {
     if (Platform.OS === 'android') {

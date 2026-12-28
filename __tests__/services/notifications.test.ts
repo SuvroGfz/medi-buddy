@@ -61,6 +61,7 @@ jest.mock('../../src/db/schedules', () => ({
 import {
   scheduleNotification,
   scheduleSnooze,
+  scheduleTestAlarm,
   handleNotificationAction,
   cancelAllForMedication,
   getAlarmReliabilityStatus,
@@ -79,7 +80,11 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     NativeModules.NotifeeApiModule = {};
     NativeModules.AlarmLockScreen = {
       canUseFullScreenIntent: jest.fn().mockResolvedValue(false),
+      cancelNativeAlarm: jest.fn(),
+      cancelNativeAlarmsForSchedule: jest.fn(),
       cancelNativeSnooze: jest.fn(),
+      scheduleNativeAlarm: jest.fn().mockResolvedValue('native-id'),
+      getScheduledAlarmScheduleIds: jest.fn().mockResolvedValue('[]'),
       consumePendingAlarmActions: jest.fn().mockResolvedValue('[]'),
       syncAlarmPreferences: jest.fn(),
     };
@@ -89,7 +94,8 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     (Platform as any).OS = originalOS;
   });
 
-  it('configures dedicated AlarmActivity fullScreenAction, silent Take Now, and full patient/med data', async () => {
+  it('configures dedicated AlarmActivity fullScreenAction, silent Take Now, and full patient/med data (Notifee fallback)', async () => {
+    delete NativeModules.AlarmLockScreen.scheduleNativeAlarm;
     await scheduleNotification(
       {
         id: 'sched-1',
@@ -147,7 +153,8 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     });
   });
 
-  it('schedules deterministic snooze_<scheduleId> and cancels prior snooze first', async () => {
+  it('schedules deterministic snooze_<scheduleId> and cancels prior snooze first (Notifee fallback)', async () => {
+    delete NativeModules.AlarmLockScreen.scheduleNativeAlarm;
     await scheduleSnooze(
       {
         id: 'med-1',
@@ -201,7 +208,8 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     expect(autoPayload.data.autoSnoozeCount).toBe('3');
   });
 
-  it('handles foreground/background take and snooze actions consistently', async () => {
+  it('handles foreground/background take and snooze actions consistently (Notifee fallback)', async () => {
+    delete NativeModules.AlarmLockScreen.scheduleNativeAlarm;
     await handleNotificationAction(
       'snooze',
       {
@@ -361,6 +369,98 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
       medicationId: 'med-3',
       scheduledTime: '10:00',
       action: 'skipped',
+    });
+  });
+
+  it('uses a deterministic test-alarm id and cancels prior test alarms before scheduling', async () => {
+    await scheduleTestAlarm(5);
+
+    expect(mockCancelTriggerNotification).toHaveBeenCalledWith('test-alarm');
+    expect(NativeModules.AlarmLockScreen.cancelNativeAlarmsForSchedule).toHaveBeenCalledWith('test-alarm');
+    expect(NativeModules.AlarmLockScreen.cancelNativeSnooze).toHaveBeenCalledWith('test-alarm');
+    expect(NativeModules.AlarmLockScreen.scheduleNativeAlarm).toHaveBeenCalledTimes(1);
+    const nativePayload = JSON.parse(
+      NativeModules.AlarmLockScreen.scheduleNativeAlarm.mock.calls[0][0]
+    );
+    expect(nativePayload).toMatchObject({
+      id: 'test-alarm',
+      scheduleId: 'test-alarm',
+      medicationId: 'test-med',
+      repeatFrequency: 'none',
+    });
+    expect(mockCreateTriggerNotification).not.toHaveBeenCalled();
+  });
+
+  it('routes scheduled alarms through native AlarmService FIFO scheduler on Android native builds', async () => {
+    await scheduleNotification(
+      {
+        id: 'sched-native',
+        medicationId: 'med-1',
+        timePresetId: 'preset-1',
+        customTime: null,
+        notificationId: null,
+        daysOfWeek: '1,2,3,4,5,6,7',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      {
+        id: 'med-1',
+        name: 'Metformin',
+        dosage: '500mg',
+        notes: 'After breakfast',
+        profileId: 'p1',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      '08:30',
+      'Morning'
+    );
+
+    expect(mockCreateTriggerNotification).not.toHaveBeenCalled();
+    expect(NativeModules.AlarmLockScreen.scheduleNativeAlarm).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(
+      NativeModules.AlarmLockScreen.scheduleNativeAlarm.mock.calls[0][0]
+    );
+    expect(payload).toMatchObject({
+      id: 'med_sched-native',
+      scheduleId: 'sched-native',
+      medicationName: 'Metformin',
+      repeatFrequency: 'daily',
+      hour: 8,
+      minute: 30,
+      profileName: 'Rahim',
+    });
+  });
+
+  it('cancels native alarms for schedule when disabling a medication without calling cancelNativeAlarmsForSchedule on snooze', async () => {
+    await scheduleSnooze(
+      {
+        id: 'med-1',
+        name: 'Metformin',
+        dosage: '500mg',
+        notes: 'After meal',
+        profileId: 'p1',
+        isActive: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+      'sched-1',
+      '08:00',
+      10
+    );
+
+    expect(NativeModules.AlarmLockScreen.cancelNativeAlarmsForSchedule).not.toHaveBeenCalled();
+    expect(NativeModules.AlarmLockScreen.cancelNativeAlarm).toHaveBeenCalledWith('snooze_sched-1');
+    const payload = JSON.parse(
+      NativeModules.AlarmLockScreen.scheduleNativeAlarm.mock.calls[0][0]
+    );
+    expect(payload).toMatchObject({
+      id: 'snooze_sched-1',
+      scheduleId: 'sched-1',
+      isSnooze: 'true',
+      repeatFrequency: 'none',
     });
   });
 });

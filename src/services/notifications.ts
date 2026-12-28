@@ -169,6 +169,13 @@ export async function requestPermissions(): Promise<boolean> {
   return true;
 }
 
+export function hasNativeAlarmScheduler(): boolean {
+  return (
+    Platform.OS === 'android' &&
+    typeof NativeModules.AlarmLockScreen?.scheduleNativeAlarm === 'function'
+  );
+}
+
 async function scheduleAlarmTrigger(params: {
   id?: string;
   title: string;
@@ -181,6 +188,26 @@ async function scheduleAlarmTrigger(params: {
   const channelId = getChannelId(settings);
   const soundName = settings.soundEnabled ? settings.alarmTone : undefined;
   const { id, title, body, triggerDate, data, repeatFrequency } = params;
+
+  // On Android native builds, route all alarms through our single AlarmService
+  // + AlarmManager FIFO scheduler so two alarms can NEVER ring or display together
+  // (locked or unlocked), sound never double-plays, and tapping the notification
+  // body attaches smoothly to AlarmActivity without restarting the tone.
+  if (hasNativeAlarmScheduler()) {
+    const triggerId = id ?? data.scheduleId ?? `alarm_${Date.now()}`;
+    const nativePayload = {
+      ...data,
+      id: triggerId,
+      triggerAtMs: triggerDate.getTime(),
+      repeatFrequency: repeatFrequency ?? 'none',
+      hour: triggerDate.getHours(),
+      minute: triggerDate.getMinutes(),
+      weekday: triggerDate.getDay() + 1, // Calendar.SUNDAY=1..SATURDAY=7
+    };
+    return NativeModules.AlarmLockScreen.scheduleNativeAlarm(
+      JSON.stringify(nativePayload)
+    );
+  }
 
   const notifeeLib = getNotifeeLib();
   if (notifeeLib) {
@@ -291,8 +318,10 @@ async function scheduleAlarmTrigger(params: {
 /** Schedule a one-off test alarm a few seconds from now for verifying lock-screen + sound */
 export async function scheduleTestAlarm(secondsFromNow = 5): Promise<string> {
   await requestPermissions();
+  await cancelTriggersForScheduleOnly('test-alarm', 'test-alarm');
   const triggerDate = new Date(Date.now() + secondsFromNow * 1000);
   return scheduleAlarmTrigger({
+    id: 'test-alarm',
     title: '💊 MediBuddy Test Alarm',
     body: 'If you hear this and see the alarm screen, your device is ready!',
     triggerDate,
@@ -439,6 +468,11 @@ export async function scheduleNotification(
 
 /** Cancel a specific notification */
 export async function cancelNotification(notificationId: string): Promise<void> {
+  if (Platform.OS === 'android') {
+    try {
+      NativeModules.AlarmLockScreen?.cancelNativeAlarm?.(notificationId);
+    } catch {}
+  }
   const notifeeLib = getNotifeeLib();
   if (notifeeLib) {
     try {
@@ -483,6 +517,7 @@ async function cancelTriggersForScheduleOnly(
   const notifeeLib = getNotifeeLib();
   if (notifeeLib) {
     const knownTriggerIds = [
+      ...(knownNotificationId ? [knownNotificationId] : []),
       `med_${scheduleId}`,
       `snooze_${scheduleId}`,
       ...[1, 2, 3, 4, 5, 6, 7].map((d) => `med_${scheduleId}_d${d}`),
@@ -520,6 +555,7 @@ async function cancelTriggersForScheduleOnly(
 
   if (Platform.OS === 'android') {
     try {
+      NativeModules.AlarmLockScreen?.cancelNativeAlarmsForSchedule?.(scheduleId);
       NativeModules.AlarmLockScreen?.cancelNativeSnooze?.(scheduleId);
     } catch {}
   }
@@ -577,7 +613,30 @@ export async function syncActiveAlarms(): Promise<void> {
 
     const scheduledIds = new Set<string>();
     const notifeeLib = getNotifeeLib();
-    if (notifeeLib) {
+    if (hasNativeAlarmScheduler()) {
+      // Remove any legacy Notifee trigger alarms left over from older versions
+      // so upgrading users never get both an old Notifee alarm and a native one.
+      if (notifeeLib) {
+        try {
+          const legacyTriggers = await notifeeLib.default.getTriggerNotifications();
+          for (const item of legacyTriggers) {
+            if (item.notification.id) {
+              await notifeeLib.default.cancelTriggerNotification(item.notification.id);
+            }
+          }
+        } catch {}
+      }
+      try {
+        const raw: string | undefined =
+          await NativeModules.AlarmLockScreen?.getScheduledAlarmScheduleIds?.();
+        const ids: string[] = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(ids)) {
+          for (const sid of ids) {
+            if (typeof sid === 'string') scheduledIds.add(sid);
+          }
+        }
+      } catch {}
+    } else if (notifeeLib) {
       const triggers = await notifeeLib.default.getTriggerNotifications();
       for (const item of triggers) {
         const sid = item.notification.data?.scheduleId;

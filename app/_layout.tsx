@@ -20,6 +20,7 @@ import {
 import { getDatabase } from '../src/db/migrations';
 import { isOnboardingComplete } from '../src/services/userProfile';
 import { useScheduleStore } from '../src/stores/useScheduleStore';
+import { ActiveAlarmBar } from '../src/components';
 
 // Keep the splash screen visible while we load
 SplashScreen.preventAutoHideAsync();
@@ -117,7 +118,11 @@ function RootLayoutInner() {
       const { default: notifee, EventType } = notifeeLib;
 
       notifee.getInitialNotification().then((initial) => {
-        if (initial?.notification?.data?.scheduleId) {
+        const actionId = initial?.pressAction?.id;
+        if (
+          initial?.notification?.data?.scheduleId &&
+          (!actionId || actionId === 'default')
+        ) {
           navigateToAlarm(initial.notification.data as Record<string, unknown>);
         }
       });
@@ -140,8 +145,13 @@ function RootLayoutInner() {
       });
     } else {
       Notifications.getLastNotificationResponseAsync().then((response) => {
-        const data = response?.notification.request.content.data as Record<string, unknown> | undefined;
-        navigateToAlarm(data);
+        if (
+          response &&
+          response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER
+        ) {
+          const data = response.notification.request.content.data as Record<string, unknown> | undefined;
+          navigateToAlarm(data);
+        }
       });
     }
 
@@ -154,7 +164,9 @@ function RootLayoutInner() {
     // Navigate to alarm screen when user taps a notification (Expo Go / iOS)
     const responseSub = Notifications.addNotificationResponseReceivedListener(
       (response) => {
-        navigateToAlarm(response.notification.request.content.data as Record<string, unknown>);
+        if (response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER) {
+          navigateToAlarm(response.notification.request.content.data as Record<string, unknown>);
+        }
       }
     );
 
@@ -236,6 +248,7 @@ function RootLayoutInner() {
           }}
         />
       </Stack>
+      <ActiveAlarmBar />
     </View>
   );
 }

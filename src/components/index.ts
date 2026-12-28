@@ -7,3 +7,4 @@ export { DaySelector } from './DaySelector';
 export { LoadingOverlay } from './LoadingOverlay';
 export { MedicationAutocomplete } from './MedicationAutocomplete';
 export { ProfileSwitcher } from './ProfileSwitcher';
+export { ActiveAlarmBar } from './ActiveAlarmBar';

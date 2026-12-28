@@ -78,6 +78,32 @@ export async function updateScheduleNotificationId(
   );
 }
 
+/** Get a single schedule by ID */
+export async function getScheduleById(
+  id: string
+): Promise<MedicationSchedule | null> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<any>(
+    'SELECT * FROM medication_schedules WHERE id = ?',
+    id
+  );
+  return row ? mapRowToSchedule(row) : null;
+}
+
+/** Enable or pause a single schedule */
+export async function updateScheduleActive(
+  id: string,
+  isActive: boolean
+): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync(
+    'UPDATE medication_schedules SET is_active = ?, updated_at = ? WHERE id = ?',
+    isActive ? 1 : 0,
+    nowISO(),
+    id
+  );
+}
+
 /** Delete a schedule */
 export async function deleteSchedule(id: string): Promise<void> {
   const db = await getDatabase();
