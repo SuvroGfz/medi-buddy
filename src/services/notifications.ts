@@ -247,7 +247,7 @@ async function scheduleAlarmTrigger(params: {
         // extra to the Intent delivered to our dedicated native AlarmActivity.
         fullScreenAction: {
           id: 'default',
-          launchActivity: 'com.medibuddy.app.AlarmActivity',
+          launchActivity: 'com.suvrogfz.medibuddy.AlarmActivity',
           mainComponent: 'MediBuddyAlarm',
         },
         actions: [
@@ -997,7 +997,7 @@ export async function openNotificationSettings(): Promise<void> {
   }
   await IntentLauncher.startActivityAsync(
     'android.settings.APP_NOTIFICATION_SETTINGS',
-    { extra: { 'android.provider.extra.APP_PACKAGE': 'com.medibuddy.app' } }
+    { extra: { 'android.provider.extra.APP_PACKAGE': 'com.suvrogfz.medibuddy' } }
   );
 }
 
@@ -1006,7 +1006,7 @@ export async function openBatteryOptimizationSettings(): Promise<void> {
   try {
     await IntentLauncher.startActivityAsync(
       'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
-      { data: 'package:com.medibuddy.app' }
+      { data: 'package:com.suvrogfz.medibuddy' }
     );
     return;
   } catch {}
@@ -1041,13 +1041,13 @@ export async function openFullScreenIntentSettings(): Promise<void> {
     if (Number(Platform.Version) >= 34) {
       await IntentLauncher.startActivityAsync(
         'android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT',
-        { data: 'package:com.medibuddy.app' }
+        { data: 'package:com.suvrogfz.medibuddy' }
       );
       return;
     }
     await IntentLauncher.startActivityAsync(
       'android.settings.APP_NOTIFICATION_SETTINGS',
-      { extra: { 'android.provider.extra.APP_PACKAGE': 'com.medibuddy.app' } }
+      { extra: { 'android.provider.extra.APP_PACKAGE': 'com.suvrogfz.medibuddy' } }
     );
   } catch {
     const notifeeLib = getNotifeeLib();

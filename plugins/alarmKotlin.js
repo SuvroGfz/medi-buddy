@@ -1,4 +1,4 @@
-const ALARM_LOCK_SCREEN_KT = `package com.medibuddy.app
+const ALARM_LOCK_SCREEN_KT = `package com.suvrogfz.medibuddy
 
 import android.app.AlarmManager
 import android.app.NotificationManager
@@ -566,7 +566,7 @@ class AlarmLockScreenPackage : ReactPackage {
 }
 `;
 
-const ALARM_BOOT_RECEIVER_KT = `package com.medibuddy.app
+const ALARM_BOOT_RECEIVER_KT = `package com.suvrogfz.medibuddy
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -582,7 +582,7 @@ class AlarmBootReceiver : BroadcastReceiver() {
 }
 `;
 
-const ALARM_SNOOZE_RECEIVER_KT = `package com.medibuddy.app
+const ALARM_SNOOZE_RECEIVER_KT = `package com.suvrogfz.medibuddy
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -600,11 +600,11 @@ import org.json.JSONObject
 class AlarmSnoozeReceiver : BroadcastReceiver() {
 
   companion object {
-    const val ACTION_ALARM_FIRE = "com.medibuddy.app.ACTION_ALARM_FIRE"
-    const val ACTION_SNOOZE_FIRE = "com.medibuddy.app.ACTION_SNOOZE_FIRE"
-    const val ACTION_TAKE = "com.medibuddy.app.ACTION_NATIVE_TAKE"
-    const val ACTION_SNOOZE = "com.medibuddy.app.ACTION_NATIVE_SNOOZE"
-    const val ACTION_SKIP = "com.medibuddy.app.ACTION_NATIVE_SKIP"
+    const val ACTION_ALARM_FIRE = "com.suvrogfz.medibuddy.ACTION_ALARM_FIRE"
+    const val ACTION_SNOOZE_FIRE = "com.suvrogfz.medibuddy.ACTION_SNOOZE_FIRE"
+    const val ACTION_TAKE = "com.suvrogfz.medibuddy.ACTION_NATIVE_TAKE"
+    const val ACTION_SNOOZE = "com.suvrogfz.medibuddy.ACTION_NATIVE_SNOOZE"
+    const val ACTION_SKIP = "com.suvrogfz.medibuddy.ACTION_NATIVE_SKIP"
     const val EXTRA_AUTO_SNOOZE_COUNT = "autoSnoozeCount"
     const val EXTRA_START_SILENT = "startSilent"
     const val AUTO_STOP_TIMEOUT_MS = 60_000L
@@ -918,7 +918,7 @@ class AlarmSnoozeReceiver : BroadcastReceiver() {
 }
 `;
 
-const ALARM_SERVICE_KT = `package com.medibuddy.app
+const ALARM_SERVICE_KT = `package com.suvrogfz.medibuddy
 
 import android.app.KeyguardManager
 import android.app.Notification
@@ -959,13 +959,13 @@ class AlarmService : Service() {
   }
 
   companion object {
-    const val ACTION_TRIGGER = "com.medibuddy.app.SVC_TRIGGER"
-    const val ACTION_TAKE = "com.medibuddy.app.SVC_TAKE"
-    const val ACTION_SNOOZE = "com.medibuddy.app.SVC_SNOOZE"
-    const val ACTION_SKIP = "com.medibuddy.app.SVC_SKIP"
-    const val ACTION_SILENCE = "com.medibuddy.app.SVC_SILENCE"
-    const val ACTION_STOP_SCHEDULE = "com.medibuddy.app.SVC_STOP_SCHEDULE"
-    const val ACTION_REPOST_BANNER = "com.medibuddy.app.SVC_REPOST_BANNER"
+    const val ACTION_TRIGGER = "com.suvrogfz.medibuddy.SVC_TRIGGER"
+    const val ACTION_TAKE = "com.suvrogfz.medibuddy.SVC_TAKE"
+    const val ACTION_SNOOZE = "com.suvrogfz.medibuddy.SVC_SNOOZE"
+    const val ACTION_SKIP = "com.suvrogfz.medibuddy.SVC_SKIP"
+    const val ACTION_SILENCE = "com.suvrogfz.medibuddy.SVC_SILENCE"
+    const val ACTION_STOP_SCHEDULE = "com.suvrogfz.medibuddy.SVC_STOP_SCHEDULE"
+    const val ACTION_REPOST_BANNER = "com.suvrogfz.medibuddy.SVC_REPOST_BANNER"
 
     @Volatile
     var currentPayload: JSONObject? = null
@@ -1601,7 +1601,7 @@ class AlarmService : Service() {
 }
 `;
 
-const ALARM_ACTIVITY_KT = `package com.medibuddy.app
+const ALARM_ACTIVITY_KT = `package com.suvrogfz.medibuddy
 
 import android.app.Activity
 import android.app.KeyguardManager

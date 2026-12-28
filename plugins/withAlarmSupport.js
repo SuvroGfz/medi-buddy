@@ -689,8 +689,8 @@ def hasMedibuddyReleaseSigning = medibuddyStoreFile != null && new File(medibudd
         'main',
         'java',
         'com',
-        'medibuddy',
-        'app'
+        'suvrogfz',
+        'medibuddy'
       );
       fs.mkdirSync(pkgDir, { recursive: true });
       fs.writeFileSync(path.join(pkgDir, 'AlarmLockScreenModule.kt'), ALARM_LOCK_SCREEN_KT, 'utf8');

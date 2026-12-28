@@ -128,7 +128,7 @@ describe('notifications (USE_FULL_SCREEN_INTENT + reliable Snooze)', () => {
     expect(payload.android.timeoutAfter).toBe(60_000);
     expect(payload.android.fullScreenAction).toEqual({
       id: 'default',
-      launchActivity: 'com.medibuddy.app.AlarmActivity',
+      launchActivity: 'com.suvrogfz.medibuddy.AlarmActivity',
       mainComponent: 'MediBuddyAlarm',
     });
     expect(payload.android.actions[0]).toEqual({

@@ -62,7 +62,7 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.medibuddy.app"
+      "bundleIdentifier": "com.suvrogfz.medibuddy"
     },
     "android": {
       "adaptiveIcon": {
@@ -71,7 +71,7 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "package": "com.medibuddy.app",
+      "package": "com.suvrogfz.medibuddy",
       "versionCode": 2
     },
     "web": {
